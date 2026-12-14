@@ -126,15 +126,18 @@ repo | branch | git_diff_stats | quota_5h | quota_weekly | provider_balance
 
 context/cost/subagent/agent status は選択可能ですが、重複を避けるためデフォルトでは無効です。
 
-`generation_metrics` は現在 session の turn の assistant steps を使います。
+`generation_metrics` の `gen` は、今回のリクエストにおけるメインエージェントの平均生成速度です。出力と推論のトークン数を生成時間で割ります。OpenCode 2.5 以降の `firstToken` がある場合は最初のトークンまでの待ち時間を除外し、古い記録では `created` を使います。
+
+`family_generation` はデフォルトで無効です。`all gen` は、逐次実行でも並列実行でも `gen` に各サブエージェントの平均速度を加えます。同じサブエージェントが複数回実行された場合はまとめて平均を取ります。完了通知で親が再開しても集計を続け、次のユーザー入力でリセットします。
+
+エージェントごとに重複する生成区間をまとめます。時刻の単位はミリ秒です。親のツール実行終了時または最後の完了通知まで、実行中は現在時刻までの子の処理を集計します。今回作成したバックグラウンドタスクの初回実行は、親より後に終了しても含めます。
 
 ```text
-tokensPerSecond = sum(output + reasoning) / sum(streamed - (firstToken ?? created))
+activeMs = duration(union([firstToken ?? created, streamed]))
+tokensPerSecond = 1000 * sum(output + reasoning) / activeMs
 ```
 
-V2 の `streamed` は provider response body の終了時刻です。OpenCode V2（2.5+）の `firstToken` がある場合はそこから decode 速度を計算して TTFT を除外し、古い記録は `created` にフォールバックします。TTFT フィールド自体は表示しません。
-
-`family_generation` はデフォルト無効です。現在 session と全 subagent の生成速度を合計します。各 agent は `sum(output + reasoning) / union(firstToken ?? created, streamed)` で自身の平均速度を計算し、その速度を加算します。subagent の対象区間は parent turn の `completed`（running 中は now）までで、その区間内に完了した subagent の全 turn、parent の tool settlement 中に走る subagent、複数 turn の subagent、現在 turn で作成されて background 実行される subagent の今回の実行も含まれます（後から再開された turn は含まれません）。これにより `all gen` はメイン agent の速度 + 各 subagent の速度となり、逐次でも並行でも合計として表示されます。メッセージ未同期や現在 turn の境界が不明な場合は省略します。
+今回の入力が見えない場合は、親の過去のページを追加で取得します。子の使用量、状態、完了通知が変わるたびに差分を取得し、同一セッションの同時リクエストはまとめます。開始位置が不明な間は速度を表示しません。
 
 ## コマンド
 

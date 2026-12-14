@@ -126,15 +126,18 @@ repo | branch | git_diff_stats | quota_5h | quota_weekly | provider_balance
 
 Context/cost/subagent/agent status remain available but are not default, to avoid duplicate numbers.
 
-`generation_metrics` uses the current session turn's assistant steps:
+`generation_metrics` shows the main agent's average generation speed (`gen`) for the current request. It counts output and reasoning tokens over active generation time. OpenCode 2.5+ records with `firstToken` exclude time to first token. Older records fall back to `created`.
+
+`family_generation` is off by default. `all gen` adds each subagent's average speed to `gen`, whether they run in sequence or in parallel. Multiple runs of the same subagent contribute one average. A subagent report waking an idle parent continues the request. The next user input resets both rates.
+
+Merge overlapping intervals per agent. Timestamps are in milliseconds. Include child work through the parent's tool completion or latest report, or through now while running. Include the first execution of a background child created during the request even if it finishes after the parent.
 
 ```text
-tokensPerSecond = sum(output + reasoning) / sum(streamed - (firstToken ?? created))
+activeMs = duration(union([firstToken ?? created, streamed]))
+tokensPerSecond = 1000 * sum(output + reasoning) / activeMs
 ```
 
-V2 `streamed` is the provider response body end. When OpenCode V2 (2.5+) records provide `firstToken`, decode speed starts there to exclude TTFT; older records fall back to `created`. The plugin does not display a TTFT field.
-
-`family_generation` is off by default. It sums generation speeds across the current session and its subagents: each agent first computes its own average as `sum(output + reasoning) / union(firstToken ?? created, streamed)`, then the agent speeds are added. The child window extends to the parent turn's `completed` time (or now while running) and includes every completed subagent turn in that window, so subagents running during parent tool settlement, across multiple turns, or in the background after being created in the current turn are included (later resumed turns are excluded). Thus `all gen` equals the main agent speed plus every subagent speed for both sequential and concurrent work. The field is omitted when messages are not synced or the current turn boundary is unclear.
+Fetch older pages when the current request's input is missing. Refresh child transcripts incrementally when usage, status or reports change, coalescing concurrent reads per session. Hide rates until the request boundary is known.
 
 ## Commands
 

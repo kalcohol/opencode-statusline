@@ -6,6 +6,7 @@ import type { UsageReport } from "./providers.js";
 import {
   buildStatuslineSnapshot,
   familyGenerationMetrics,
+  generationWindow,
   hasVcsProvider,
   renderStatuslineParts,
   sessionSubtree,
@@ -96,8 +97,7 @@ export function Statusline(props: {
   const [fetchedMessages, setFetchedMessages] = createSignal<
     Record<string, readonly SessionMessageInfo[]>
   >({});
-  const messageVersions = new Map<string, number>();
-  let messageFetchSequence = 0;
+  const pending = new Map<string, { controller: AbortController; again: boolean; done: Promise<void> }>();
 
   const session = createMemo(() => props.context.data.session.get(props.sessionID));
   const messagesFor = (sessionID: string): readonly SessionMessageInfo[] => {
@@ -113,36 +113,64 @@ export function Statusline(props: {
       return next;
     });
   };
-  const syncChildMessages = async (sessionID: string): Promise<void> => {
-    if (!props.fields.includes("family_generation") && !props.fields.includes("subagent_status")) return;
-    const version = ++messageFetchSequence;
-    messageVersions.set(sessionID, version);
-    let directError: unknown;
+  const loadMessages = async (sessionID: string, signal: AbortSignal) => {
+    const current = sessionID === props.sessionID;
     try {
-      const data = await fetchSessionMessages(props.context.client, sessionID);
-      if (messageVersions.get(sessionID) !== version) return;
-      setFetchedMessages((previous) => ({ ...previous, [sessionID]: data }));
+      const data = await fetchSessionMessages(props.context.client, sessionID, {
+        previous: current && session()?.revert ? undefined : fetchedMessages()[sessionID],
+        currentTurnOnly: current && !session()?.revert,
+        signal
+      });
+      if (!signal.aborted) setFetchedMessages((previous) => ({ ...previous, [sessionID]: data }));
     } catch (error) {
-      directError = error;
-    }
-    if (directError === undefined) return;
-    try {
+      if (signal.aborted) return;
       await props.context.data.session.message.sync(sessionID);
-      if (props.context.data.session.message.list(sessionID).length > 0) {
-        dropFetchedMessages(sessionID);
-        return;
+      if (signal.aborted) return;
+      const stored = props.context.data.session.message.list(sessionID);
+      if (!stored.length || (current && needsHistory())) {
+        throw error;
       }
-    } catch {
-      // Fall through to the direct-fetch error so the controller retries.
     }
-    throw directError;
+  };
+  // Step, usage and completion events may describe the same change. Coalesce
+  // bursts, but read again if an event arrives while the request is in flight.
+  const syncMessages = (sessionID: string): Promise<void> => {
+    if (sessionID !== props.sessionID && !wantFamily() && !props.fields.includes("subagent_status")) {
+      return Promise.resolve();
+    }
+    const running = pending.get(sessionID);
+    if (running) {
+      running.again = true;
+      return running.done;
+    }
+    const controller = new AbortController();
+    const request = { controller, again: false, done: Promise.resolve() };
+    pending.set(sessionID, request);
+    request.done = Promise.resolve().then(async () => {
+      try {
+        do {
+          if (controller.signal.aborted) return;
+          request.again = false;
+          await loadMessages(sessionID, controller.signal);
+        } while (request.again);
+      } finally {
+        if (pending.get(sessionID) === request) pending.delete(sessionID);
+      }
+    });
+    return request.done;
+  };
+  const cancelFetches = () => {
+    for (const request of pending.values()) request.controller.abort();
+    pending.clear();
   };
   const invalidateSessionMessages = (sessionID: string, refetch: boolean) => {
-    messageVersions.set(sessionID, ++messageFetchSequence);
+    pending.get(sessionID)?.controller.abort();
+    pending.delete(sessionID);
     dropFetchedMessages(sessionID);
-    if (!refetch || !props.fields.includes("family_generation")) return;
+    if (!refetch) return;
+    if (sessionID === props.sessionID && !wantGeneration()) return;
     if (sessionID !== props.sessionID && !sessions().some((item) => item.id === sessionID)) return;
-    void syncChildMessages(sessionID).catch(() => undefined);
+    void syncMessages(sessionID).catch(() => undefined);
   };
   const location = createMemo(
     () => session()?.location ?? props.context.location ?? props.context.data.location.default()
@@ -186,19 +214,59 @@ export function Statusline(props: {
   const wantVcs = createMemo(() => wantDiff() || props.fields.includes("branch"));
   const wantQuota = createMemo(() => props.fields.some((field) => QUOTA_FIELDS.includes(field)));
   const wantFamily = createMemo(() => props.fields.includes("family_generation"));
+  const wantGeneration = createMemo(() => wantFamily() || props.fields.includes("generation_metrics"));
+  const turn = createMemo(() => generationWindow(messages(), session()?.revert?.messageID));
+  const needsHistory = createMemo(() => {
+    if (!wantGeneration()) return false;
+    if (turn().start < 0) return true;
+    // The host can replace its page on reconnect. A cached input is not enough
+    // if the new page starts after the end of the previously fetched history.
+    const stored = props.context.data.session.message.list(props.sessionID);
+    const cached = fetchedMessages()[props.sessionID];
+    return Boolean(cached?.length && stored.length &&
+      stored[0].time.created > cached.at(-1)!.time.created &&
+      generationWindow(stored, session()?.revert?.messageID).start < 0);
+  });
+  const reports = createMemo(() => {
+    const latest = new Map<string, string>();
+    if (!wantFamily() || needsHistory()) return latest;
+    const parent = messages();
+    const { start, limit } = turn();
+    for (let index = start + 1; index < limit; index++) {
+      const message = parent[index];
+      if (message.type !== "synthetic" || message.metadata?.source !== "subagent") continue;
+      const childID = message.metadata.childID;
+      if (typeof childID === "string" && childID) latest.set(childID, message.id);
+    }
+    return latest;
+  });
+  const turnChildren = createMemo(() => {
+    if (!wantFamily() || needsHistory()) return [];
+    const startMs = messages()[turn().start].time.created;
+    return sessions().flatMap((item) => {
+      const id = item.id;
+      if (id === props.sessionID) return [];
+      const report = reports().get(id);
+      const { created, updated, idle } = item.time;
+      const status = props.context.data.session.status(id);
+      if (!report && status !== "running" && Math.max(created, updated, idle ?? 0) < startMs) return [];
+      // Unfollowed children may publish usage or a report without any step events.
+      const revision = [item.tokens.output, item.tokens.reasoning, idle, status, report].join(":");
+      return [{ id, revision, createdAt: created, boundary: item.revert?.messageID }];
+    });
+  });
   const familyGeneration = createMemo(() => {
-    if (!wantFamily()) return undefined;
+    if (!wantFamily() || needsHistory()) return undefined;
+    const children = turnChildren().map((item) => ({ ...item, messages: messagesFor(item.id) }));
+    // Avoid briefly presenting the parent rate as the sum on a cold start.
+    if (children.some(({ id, messages }) => !fetchedMessages()[id] && !messages.length)) {
+      return undefined;
+    }
     return familyGenerationMetrics({
       parentMessages: messages(),
       parentBoundary: session()?.revert?.messageID,
       parentRunning: props.context.data.session.status(props.sessionID) === "running",
-      children: sessions()
-        .filter((item) => item.id !== props.sessionID)
-        .map((item) => ({
-          messages: messagesFor(item.id),
-          boundary: item.revert?.messageID,
-          createdAt: item.time.created
-        }))
+      children
     });
   });
   const visibleGitDiff = createMemo(() => {
@@ -216,7 +284,7 @@ export function Statusline(props: {
     currentSessionID: () => props.sessionID,
     subtree: () => sessions(),
     messages: (sessionID) => messagesFor(sessionID),
-    syncMessages: syncChildMessages,
+    syncMessages,
     clearQuotaCaches,
     resetQuota: () => {
       quotaVersion += 1;
@@ -227,11 +295,13 @@ export function Statusline(props: {
   });
 
   let activeSessionID = props.sessionID;
+  const requestedReports = new Map<string, string>();
   createEffect(() => {
     const sessionID = props.sessionID;
     if (sessionID === activeSessionID) return;
     activeSessionID = sessionID;
-    messageVersions.clear();
+    requestedReports.clear();
+    cancelFetches();
     setFetchedMessages({});
     events.resetSession();
   });
@@ -241,14 +311,33 @@ export function Statusline(props: {
       events.resetFamilySync();
       return;
     }
+    // A report can arrive before session.created. Ask the host to register
+    // the child; only descendants confirmed by sessionSubtree are counted.
+    for (const [id, report] of reports()) {
+      if (props.context.data.session.get(id) || requestedReports.get(id) === report) continue;
+      requestedReports.set(id, report);
+      void props.context.data.session.sync(id).catch(() => undefined);
+    }
     refreshTick();
-    events.syncFamily(sessions());
+    events.syncFamily(turnChildren());
   });
 
   createEffect(() => {
-    if (!wantFamily()) return;
+    if (!needsHistory()) return;
     const sessionID = props.sessionID;
-    void syncChildMessages(sessionID).catch(() => undefined);
+    let cancelled = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const read = (attempt: number) => {
+      void syncMessages(sessionID).catch(() => {
+        if (cancelled || attempt >= 3) return;
+        retry = setTimeout(() => read(attempt + 1), 5000 * (attempt + 1));
+      });
+    };
+    read(0);
+    onCleanup(() => {
+      cancelled = true;
+      clearTimeout(retry);
+    });
   });
 
   createEffect(() => {
@@ -309,7 +398,7 @@ export function Statusline(props: {
   const refreshChildMessage = (sessionID: string) => {
     if (sessionID === props.sessionID) return;
     if (!sessions().some((item) => item.id === sessionID)) return;
-    void syncChildMessages(sessionID).catch(() => undefined);
+    void syncMessages(sessionID).catch(() => undefined);
   };
 
   const onExecutionStarted = (event: { data: { sessionID: string } }) => {
@@ -354,7 +443,7 @@ export function Statusline(props: {
   onCleanup(() => {
     diffVersion += 1;
     quotaVersion += 1;
-    messageVersions.clear();
+    cancelFetches();
     events.dispose();
     clearInterval(refreshInterval);
     for (const unsubscribe of unsubscribers) unsubscribe();
@@ -364,6 +453,7 @@ export function Statusline(props: {
     renderStatuslineParts(
       buildStatuslineSnapshot({
         messages: messages(),
+        generationReady: props.fields.includes("generation_metrics") && !needsHistory(),
         models: models(),
         sessions: sessions(),
         session: session(),

@@ -97,9 +97,9 @@ repo | branch | git_diff_stats | quota_5h | quota_weekly | provider_balance
 
 重複フィールドは選択可能ですが、デフォルトには含めません。
 
-`generation_metrics` は現在 session の step 単位 `streamed - (firstToken ?? created)` を使います。OpenCode V2（2.5+）の `firstToken` がある場合は TTFT を除外し、古い記録は `created` にフォールバックします。TTFT フィールド自体は表示しません。
+`generation_metrics` の `gen` は、今回のリクエストにおけるメインエージェントの平均生成速度です。出力と推論のトークン数を生成時間で割ります。OpenCode 2.5 以降の `firstToken` がある場合は最初のトークンまでの待ち時間を除外し、古い記録では `created` を使います。
 
-`family_generation` はデフォルト無効です。現在 turn ウィンドウ内の現在 session と subagent の生成速度を合計します。各 agent は `sum(output + reasoning) / union(firstToken ?? created, streamed)` で自身の平均速度を計算し、その速度を加算するため、`all gen` はメイン agent の `gen` に各 subagent の速度を足した値になり、逐次でも並行でも合計として表示されます。現在 turn 内の完了済み subagent turn と、現在 turn で作成された background subagent の今回の実行も含まれます（後から再開された turn は含まれません）。メッセージ未同期や現在 turn の境界が不明な場合は省略します。
+`family_generation` はデフォルトで無効です。`all gen` は、逐次実行でも並列実行でも `gen` に各サブエージェントの平均速度を加えます。同じサブエージェントが複数回実行された場合はまとめて平均を取ります。完了通知で親が再開しても集計を続け、次のユーザー入力でリセットします。
 
 ## Providers
 

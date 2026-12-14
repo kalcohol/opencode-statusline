@@ -265,6 +265,34 @@ describe("statusline event wiring", () => {
     expect(syncMessages).toHaveBeenCalledWith("loaded");
   });
 
+  it("refreshes a child once per revision without triggering quota or git reads", async () => {
+    const messages = new Map([["child", [user("task", 0)]]]);
+    const { events, syncMessages, refresh } = setup(messages);
+    events.syncFamily([{ id: "child", revision: "1" }]);
+    await Promise.resolve();
+    events.syncFamily([{ id: "child", revision: "1" }]);
+    events.syncFamily([{ id: "child", revision: "2" }]);
+    await Promise.resolve();
+    events.syncFamily([{ id: "child", revision: "2" }]);
+    expect(syncMessages).toHaveBeenCalledTimes(2);
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it("retries an empty initial read and still follows subsequent reports", async () => {
+    vi.useFakeTimers();
+    const { events, syncMessages, refresh } = setup(new Map([["child", []]]));
+    events.syncFamily([{ id: "child" }]);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    events.syncFamily([{ id: "child" }]);
+    await vi.advanceTimersByTimeAsync(5000);
+    events.syncFamily([{ id: "child" }]);
+    expect(syncMessages).toHaveBeenCalledTimes(2);
+    events.syncFamily([{ id: "child", revision: "report" }]);
+    expect(syncMessages).toHaveBeenCalledTimes(3);
+    events.dispose();
+  });
+
   it("resyncs descendants after family sync bookkeeping is reset", () => {
     const messages = new Map<string, SessionMessageInfo[]>();
     messages.set("loaded", [user("loaded-user", 0)]);

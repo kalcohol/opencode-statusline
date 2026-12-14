@@ -1,7 +1,9 @@
 import type { SessionMessageInfo } from "@opencode/client";
+import { startsGenerationTurn } from "./statusline.js";
 
 export type SessionIdentity = {
   id: string;
+  revision?: string;
 };
 
 type MessageListClient = {
@@ -25,52 +27,68 @@ const SESSION_MESSAGES_TIMEOUT_MS = 12_000;
 const SESSION_MESSAGES_PAGE_SIZE = 100;
 const SESSION_MESSAGES_MAX_PAGES = 10;
 
-/**
- * Fetches a child session transcript directly. Native OpenCode 2.5 TUI hosts leave
- * unopened subagent transcripts unfollowed, so the reactive store can stay empty;
- * a direct page read is the only reliable way to include them in family metrics.
- */
+function lightweightMessage(message: SessionMessageInfo): SessionMessageInfo {
+  switch (message.type) {
+    case "assistant":
+      return { ...message, content: [] };
+    case "user":
+      return { ...message, text: "", files: undefined, agents: undefined, skills: undefined };
+    case "synthetic":
+    case "system":
+      return { ...message, text: "" };
+    case "shell":
+      return { ...message, command: "", output: undefined };
+    case "compaction":
+      return { ...message, summary: "" } as SessionMessageInfo;
+    default:
+      return message;
+  }
+}
+
+// OpenCode can leave unopened subagents out of the host message store.
+// Only re-read the recent tail when we already have their earlier steps.
 export async function fetchSessionMessages(
   client: MessageListClient,
-  sessionID: string
+  sessionID: string,
+  options: {
+    previous?: readonly SessionMessageInfo[];
+    currentTurnOnly?: boolean;
+    signal?: AbortSignal;
+  } = {}
 ): Promise<readonly SessionMessageInfo[]> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), SESSION_MESSAGES_TIMEOUT_MS);
+  const abort = () => controller.abort();
+  options.signal?.addEventListener("abort", abort, { once: true });
   try {
+    options.signal?.throwIfAborted();
+    const previous = options.previous;
+    const newest = previous?.at(-1)?.id;
     const collected: SessionMessageInfo[] = [];
     let cursor: string | undefined;
     for (let page = 0; page < SESSION_MESSAGES_MAX_PAGES; page += 1) {
       const response = await client.message.list(
         {
           sessionID,
-          limit: SESSION_MESSAGES_PAGE_SIZE,
-          order: "desc",
-          ...(cursor ? { cursor } : {})
+          limit: newest && !cursor ? 20 : SESSION_MESSAGES_PAGE_SIZE,
+          ...(cursor ? { cursor } : { order: "desc" })
         },
         { signal: controller.signal }
       );
-      const data = Array.isArray(response?.data) ? response.data : [];
-      collected.push(...data);
-      cursor = response?.cursor?.next ?? undefined;
+      controller.signal.throwIfAborted();
+      const data = response.data;
+      collected.push(...data.map(lightweightMessage));
+      if (options.currentTurnOnly && data.some(startsGenerationTurn)) break;
+      if (newest && data.some((message) => message.id === newest)) {
+        return selectSessionMessages(collected.reverse(), previous)
+          .slice(-SESSION_MESSAGES_PAGE_SIZE * SESSION_MESSAGES_MAX_PAGES);
+      }
+      cursor = response.cursor?.next ?? undefined;
       if (!cursor || data.length === 0) break;
     }
-    return collected.reverse().map((message) => {
-      if (message.type === "assistant") return { ...message, content: [] } as SessionMessageInfo;
-      if (message.type === "user") {
-        return {
-          ...message,
-          text: "",
-          files: undefined,
-          agents: undefined,
-          skills: undefined
-        } as SessionMessageInfo;
-      }
-      if (message.type === "compaction") {
-        return { ...message, summary: "" } as SessionMessageInfo;
-      }
-      return message;
-    });
+    return collected.reverse();
   } finally {
+    options.signal?.removeEventListener("abort", abort);
     clearTimeout(timer);
   }
 }
@@ -100,8 +118,19 @@ function fresherMessage(
 ): SessionMessageInfo {
   const leftRank = messageFreshness(left);
   const rightRank = messageFreshness(right);
-  if (leftRank[0] !== rightRank[0]) return leftRank[0] > rightRank[0] ? left : right;
-  return leftRank[1] >= rightRank[1] ? left : right;
+  const preferLeft = leftRank[0] !== rightRank[0]
+    ? leftRank[0] > rightRank[0]
+    : leftRank[1] >= rightRank[1];
+  const [preferred, other] = preferLeft ? [left, right] : [right, left];
+  if (preferred.type === "assistant" && other.type === "assistant" &&
+      preferred.time.created === other.time.created && preferred.time.streamed === other.time.streamed) {
+    const { firstToken } = other.time as { firstToken?: number };
+    if (firstToken !== undefined && !("firstToken" in preferred.time)) {
+      const time = { ...preferred.time, firstToken };
+      return { ...preferred, time };
+    }
+  }
+  return preferred;
 }
 
 export function selectSessionMessages(
@@ -110,7 +139,6 @@ export function selectSessionMessages(
 ): readonly SessionMessageInfo[] {
   if (!direct?.length) return fromStore;
   if (!fromStore.length) return direct;
-  const storeById = new Map(fromStore.map((message) => [message.id, message]));
   const merged = new Map<string, SessionMessageInfo>();
   for (const message of direct) merged.set(message.id, message);
   for (const message of fromStore) {
@@ -139,10 +167,9 @@ export function isSubtreeSession(
 export function familySyncTargets(input: {
   sessions: readonly SessionIdentity[];
   currentSessionID: string;
-  synced: ReadonlySet<string>;
-}): string[] {
+  synced: ReadonlyMap<string, string>;
+}): SessionIdentity[] {
   return input.sessions
     .filter((item) => item.id !== input.currentSessionID)
-    .filter((item) => !input.synced.has(item.id))
-    .map((item) => item.id);
+    .filter((item) => input.synced.get(item.id) !== (item.revision ?? ""));
 }

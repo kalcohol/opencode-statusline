@@ -183,6 +183,66 @@ describe("statusline snapshot rendering", () => {
     ).toBe(20);
   });
 
+  it("keeps subagent reports in the request across idle boundaries and repeated wakeups", () => {
+    const report = (id: string, created: number): SessionMessageInfo => ({
+      id, type: "synthetic", time: { created }, text: "",
+      metadata: { source: "subagent", childID: "child" }
+    });
+    const parentMessages: SessionMessageInfo[] = [
+      { id: "request", type: "user", time: { created: 0 } } as SessionMessageInfo,
+      assistant({ created: 100, streamed: 1100, completed: 1200, tokens: tokens(0, 100) }),
+      report("notice-1", 1300)
+    ];
+    const children = [{
+      createdAt: 200,
+      messages: [
+        { id: "task", type: "user", time: { created: 200 } } as SessionMessageInfo,
+        assistant({ created: 200, streamed: 1200, completed: 1200, tokens: tokens(0, 50) })
+      ]
+    }];
+    const speeds = () => [
+      generationMetrics(parentMessages)?.tokensPerSecond,
+      familyGenerationMetrics({ parentMessages, children })?.tokensPerSecond
+    ];
+    expect(speeds()).toEqual([100, 150]);
+    parentMessages.push(
+      { id: "pause", type: "idle", time: { created: 1400 } } as SessionMessageInfo,
+      report("notice-2", 2000)
+    );
+    expect(speeds()).toEqual([100, 150]);
+    parentMessages.push(
+      assistant({ id: "reply", created: 2100, streamed: 4100, completed: 4200, tokens: tokens(0, 300, 50) })
+    );
+    expect(speeds()).toEqual([150, 200]);
+    parentMessages.push({ id: "next", type: "user", time: { created: 4300 } } as SessionMessageInfo);
+    expect(speeds()).toEqual([undefined, undefined]);
+    parentMessages.push(
+      assistant({ id: "fresh", created: 4500, streamed: 5500, completed: 5600, tokens: tokens(0, 80) })
+    );
+    expect(speeds()).toEqual([80, 80]);
+  });
+
+  it("starts a fresh request even when no idle separates two user messages", () => {
+    const parentMessages = [
+      { id: "prior", type: "idle", time: { created: 0 } },
+      { id: "first", type: "user", time: { created: 100 } },
+      assistant({ created: 200, streamed: 1200, completed: 1300, tokens: tokens(0, 1000) }),
+      { id: "second", type: "user", time: { created: 1500 } },
+      assistant({ id: "latest", created: 1600, streamed: 2600, completed: 2700, tokens: tokens(0, 75) })
+    ] as SessionMessageInfo[];
+    expect(generationMetrics(parentMessages)?.tokensPerSecond).toBe(75);
+    expect(familyGenerationMetrics({ parentMessages, children: [] })?.tokensPerSecond).toBe(75);
+  });
+
+  it("uses identical active time for gen and the main contribution to all gen", () => {
+    const parentMessages = [
+      assistant({ id: "a", created: 100, streamed: 1100, tokens: tokens(0, 100) }),
+      assistant({ id: "b", created: 600, streamed: 1600, tokens: tokens(0, 50) })
+    ];
+    expect(generationMetrics(parentMessages)?.tokensPerSecond).toBe(100);
+    expect(familyGenerationMetrics({ parentMessages, children: [] })?.tokensPerSecond).toBe(100);
+  });
+
   it("uses the last completed turn when idle markers trail the parent history", () => {
     const user = (id: string, created: number) =>
       ({ id, type: "user", time: { created } }) as unknown as SessionMessageInfo;
@@ -221,7 +281,10 @@ describe("statusline snapshot rendering", () => {
     expect(
       familyGenerationMetrics({
         parentMessages,
-        children: [{ messages: laterChildMessages, createdAt: -1 }],
+        children: [
+          { messages: laterChildMessages, createdAt: -1 },
+          { messages: laterChildMessages, createdAt: 11_000 }
+        ],
         now: 25_000
       })?.tokensPerSecond
     ).toBe(10);
@@ -724,11 +787,11 @@ describe("statusline snapshot rendering", () => {
       tokens: tokens(100, 800, 0)
     });
 
-    expect(generationMetrics([user("user-1", 100), first, user("user-2", 2000), second, boundary.id])?.tokensPerSecond).toBe(400);
-    expect(
-      generationMetrics([user("user-1", 100), first, user("user-2", 2000), second, boundary.id, idle("idle-future", 6000)])
-        ?.tokensPerSecond
-    ).toBe(400);
+    const messages = [user("user-1", 100), first, user("user-2", 2000), second, boundary];
+    expect(generationMetrics(messages, boundary.id)?.tokensPerSecond).toBe(400);
+    messages.push(idle("idle-future", 6000));
+    expect(generationMetrics(messages, boundary.id)?.tokensPerSecond).toBe(400);
+    expect(generationMetrics(messages, "missing")).toBeUndefined();
   });
 
   it("uses the last assistant model for the context limit", () => {

@@ -21,8 +21,7 @@ export type StatuslineEventsDependencies = {
 
 export class StatuslineEvents {
   private readonly tracker = new SubagentBadgeTracker();
-  private readonly familySynced = new Set<string>();
-  private readonly familySyncing = new Set<string>();
+  private readonly familySynced = new Map<string, string>();
   private readonly familyRetry = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly familyRetryAttempts = new Map<string, number>();
   private readonly familyEmptySyncs = new Map<string, number>();
@@ -96,7 +95,6 @@ export class StatuslineEvents {
   resetFamilySync(): void {
     this.lifecycle += 1;
     this.familySynced.clear();
-    this.familySyncing.clear();
     for (const timer of this.familyRetry.values()) clearTimeout(timer);
     this.familyRetry.clear();
     this.familyRetryAttempts.clear();
@@ -111,45 +109,35 @@ export class StatuslineEvents {
       currentSessionID: this.dependencies.currentSessionID(),
       synced: this.familySynced
     });
-    for (const sessionID of targets) {
-      if (this.familySyncing.has(sessionID)) continue;
-      this.familySyncing.add(sessionID);
-      void this.dependencies
-        .syncMessages(sessionID)
+    for (const { id, revision = "" } of targets) {
+      this.clearFamilyRetry(id);
+      this.familySynced.set(id, revision);
+      const current = () => !this.disposed && lifecycle === this.lifecycle &&
+        this.familySynced.get(id) === revision;
+      void this.dependencies.syncMessages(id)
         .then(() => {
-          if (this.disposed || lifecycle !== this.lifecycle) return;
-          this.familyRetryAttempts.delete(sessionID);
-          this.clearFamilyRetry(sessionID);
-          if (this.dependencies.messages(sessionID).length === 0) {
-            const emptySyncs = (this.familyEmptySyncs.get(sessionID) ?? 0) + 1;
-            this.familyEmptySyncs.set(sessionID, emptySyncs);
-            if (emptySyncs >= 2) this.familySynced.add(sessionID);
+          if (!current()) return;
+          this.familyRetryAttempts.delete(id);
+          if (this.dependencies.messages(id).length === 0) {
+            const emptySyncs = (this.familyEmptySyncs.get(id) ?? 0) + 1;
+            this.familyEmptySyncs.set(id, emptySyncs);
+            if (emptySyncs < 2) this.scheduleFamilyRetry(id, lifecycle);
             return;
           }
-          this.familyEmptySyncs.delete(sessionID);
-          this.familySynced.add(sessionID);
-          this.dependencies.refresh();
+          this.familyEmptySyncs.delete(id);
         })
         .catch(() => {
-          if (this.disposed || lifecycle !== this.lifecycle) return;
-          this.scheduleFamilyRetry(sessionID, lifecycle);
-        })
-        .finally(() => {
-          if (lifecycle === this.lifecycle) this.familySyncing.delete(sessionID);
+          if (!current()) return;
+          this.familySynced.delete(id);
+          this.scheduleFamilyRetry(id, lifecycle);
         });
     }
   }
 
   resetSession(): void {
-    this.lifecycle += 1;
+    this.resetFamilySync();
     this.badgeGeneration += 1;
     this.tracker.reset();
-    this.familySynced.clear();
-    this.familySyncing.clear();
-    for (const timer of this.familyRetry.values()) clearTimeout(timer);
-    this.familyRetry.clear();
-    this.familyRetryAttempts.clear();
-    this.familyEmptySyncs.clear();
     this.sessionVersions.clear();
     if (this.timer) clearTimeout(this.timer);
     this.timer = undefined;
@@ -184,6 +172,7 @@ export class StatuslineEvents {
       setTimeout(() => {
         if (this.disposed || lifecycle !== this.lifecycle) return;
         this.familyRetry.delete(sessionID);
+        this.familySynced.delete(sessionID);
         this.dependencies.refresh();
       }, Math.min(30_000, attempts * 5_000))
     );

@@ -177,64 +177,34 @@ function stepStartMs(step: SessionMessageAssistant): number {
     : step.time.created;
 }
 
-function turnStartIndex(messages: readonly SessionMessageInfo[], end: number): number {
-  const legacy = !messages.slice(0, end).some((message) => message.type === "idle");
-  let input = -1;
-  for (let index = end - 1; index >= 0; index -= 1) {
-    const message = messages[index];
-    if (message.type === "idle") return input;
-    if (message.type !== "user" && message.type !== "synthetic") continue;
-    if (legacy) return index;
-    input = index;
-  }
-  return input;
+// A subagent report can wake an idle parent. It continues the same request.
+export function startsGenerationTurn(message: SessionMessageInfo): boolean {
+  return message.type === "user" ||
+    (message.type === "synthetic" && message.metadata?.source !== "subagent");
+}
+
+export function generationWindow(
+  messages: readonly SessionMessageInfo[],
+  boundary?: string
+): { start: number; limit: number } {
+  const limit = boundary ? messages.findIndex((message) => message.id === boundary) : messages.length;
+  const start = messages.findLastIndex((message, index) => index < limit && startsGenerationTurn(message));
+  return { start, limit };
+}
+
+function metricsForSamples(samples: readonly GenerationSample[]): GenerationMetrics | undefined {
+  const tokens = samples.reduce((total, sample) => total + sample.tokens, 0);
+  const duration = unionDuration(samples);
+  if (tokens <= 0 || duration <= 0) return undefined;
+  return { tokensPerSecond: tokens / (duration / 1000) };
 }
 
 export function generationMetrics(
   messages: readonly SessionMessageInfo[],
   boundary?: string
 ): GenerationMetrics | undefined {
-  const boundaryIndex = boundary ? messages.findIndex((message) => message.id === boundary) : -1;
-  if (boundary && boundaryIndex === -1) return undefined;
-  const limit = boundaryIndex === -1 ? messages.length : boundaryIndex;
-  const lastCompletedIndex = messages.findLastIndex(
-    (message, index) =>
-      index < limit &&
-      message.type === "assistant" &&
-      message.tokens !== undefined &&
-      message.time.streamed !== undefined
-  );
-  if (lastCompletedIndex === -1) return undefined;
-  const lastInputIndex = messages.findLastIndex(
-    (message, index) =>
-      index < limit && (message.type === "user" || message.type === "synthetic")
-  );
-  if (lastInputIndex > lastCompletedIndex) return undefined;
-  const compactionIndex = messages.findLastIndex(
-    (message, index) =>
-      index < limit && message.type === "compaction" && message.status === "completed"
-  );
-  if (compactionIndex > lastCompletedIndex) return undefined;
-  const end = lastCompletedIndex + 1;
-  const start = turnStartIndex(messages, end);
-  const steps = messages
-    .slice(start + 1, end)
-    .filter(
-      (message): message is SessionMessageAssistant =>
-        message.type === "assistant" &&
-        message.tokens !== undefined &&
-        message.time.streamed !== undefined &&
-        message.time.streamed > stepStartMs(message)
-    );
-  if (!steps.length) return undefined;
-  const durations = steps.map((step) => step.time.streamed! - stepStartMs(step));
-  const generatedTokens = steps.reduce(
-    (total, step) => total + (step.tokens?.output ?? 0) + (step.tokens?.reasoning ?? 0),
-    0
-  );
-  const generationMs = durations.reduce((total, value) => total + value, 0);
-  if (generatedTokens <= 0 || generationMs <= 0) return undefined;
-  return { tokensPerSecond: generatedTokens / (generationMs / 1000) };
+  const turn = currentTurnSamples(messages, boundary);
+  return turn && metricsForSamples(turn.samples);
 }
 
 export function generationMetricsAfter(
@@ -243,62 +213,32 @@ export function generationMetricsAfter(
 ): GenerationMetrics | undefined {
   const index = messages.findIndex((message) => message.id === afterID);
   if (index === -1) return undefined;
-  const samples = completedSamples(messages.slice(index + 1));
-  const tokens = samples.reduce((total, sample) => total + sample.tokens, 0);
-  const duration = unionDuration(samples);
-  if (tokens <= 0 || duration <= 0) return undefined;
-  return { tokensPerSecond: tokens / (duration / 1000) };
+  return metricsForSamples(completedSamples(messages.slice(index + 1)));
 }
 
 function currentTurnSamples(
   messages: readonly SessionMessageInfo[],
   boundary?: string
 ): TurnSamples | undefined {
-  const boundaryIndex = boundary ? messages.findIndex((message) => message.id === boundary) : -1;
-  if (boundary && boundaryIndex === -1) return undefined;
-  const limit = boundaryIndex === -1 ? messages.length : boundaryIndex;
-  const lastAssistantIndex = messages.findLastIndex(
-    (message, index) => index < limit && message.type === "assistant"
-  );
-  if (lastAssistantIndex === -1) return undefined;
-  const lastInputIndex = messages.findLastIndex(
-    (message, index) =>
-      index < limit && (message.type === "user" || message.type === "synthetic")
-  );
-  if (lastInputIndex > lastAssistantIndex) return undefined;
-  const compactionIndex = messages.findLastIndex(
-    (message, index) =>
-      index < limit && message.type === "compaction" && message.status === "completed"
-  );
-  if (compactionIndex > lastAssistantIndex) return undefined;
-  const end = lastAssistantIndex + 1;
-  const start = turnStartIndex(messages, end);
-  const turnMessages = messages.slice(start + 1, end);
-  const assistants = turnMessages.filter(
-    (message): message is SessionMessageAssistant => message.type === "assistant"
-  );
-  const steps = assistants.filter(
-    (step) =>
-      step.tokens !== undefined &&
-      step.time.streamed !== undefined &&
-      step.time.streamed > stepStartMs(step)
-  );
-  const samples: GenerationSample[] = steps.map((step) => ({
-    start: stepStartMs(step),
-    end: step.time.streamed!,
-    tokens: step.tokens!.output + step.tokens!.reasoning
-  }));
-  const endMs = Math.max(
-    ...assistants.map((step) => step.time.completed ?? step.time.streamed ?? step.time.created)
-  );
-
-  return {
-    startMs: start >= 0
-      ? messages[start].time.created
-      : Math.min(...assistants.map((step) => step.time.created)),
-    endMs,
-    samples
-  };
+  const { start, limit } = generationWindow(messages, boundary);
+  if (limit <= 0) return undefined;
+  let startMs = start >= 0 ? messages[start].time.created : undefined;
+  let endMs = 0;
+  let hasAssistant = false;
+  const samples: GenerationSample[] = [];
+  for (let index = start + 1; index < limit; index += 1) {
+    const message = messages[index];
+    if (message.type === "compaction" && message.status === "completed") hasAssistant = false;
+    if (message.type === "synthetic") endMs = Math.max(endMs, message.time.created);
+    if (message.type !== "assistant") continue;
+    hasAssistant = true;
+    startMs ??= message.time.created;
+    endMs = Math.max(endMs, message.time.completed ?? message.time.streamed ?? message.time.created);
+    const sample = sampleForMessage(message);
+    if (sample) samples.push(sample);
+  }
+  if (!hasAssistant || startMs === undefined) return undefined;
+  return { startMs, endMs, samples };
 }
 
 function sampleForMessage(message: SessionMessageInfo): GenerationSample | undefined {
@@ -418,48 +358,28 @@ export function familyGenerationMetrics(input: {
 }): GenerationMetrics | undefined {
   const parent = currentTurnSamples(input.parentMessages, input.parentBoundary);
   if (!parent) return undefined;
-  const now = input.now ?? Date.now();
-  const windowEnd = input.parentRunning ? now : parent.endMs;
-  const agentSpeeds: number[] = [];
-  const addAgent = (samples: readonly GenerationSample[]) => {
-    const tokens = samples.reduce((total, sample) => total + sample.tokens, 0);
-    const duration = unionDuration(samples);
-    if (tokens > 0 && duration > 0) agentSpeeds.push(tokens / (duration / 1000));
-  };
-
-  addAgent(parent.samples);
-  const addClipped = (
-    target: GenerationSample[],
-    samples: readonly GenerationSample[],
-    allowAfterWindow: boolean
-  ) => {
-    for (const sample of samples) {
-      if (sample.end < parent.startMs) continue;
-      if (!allowAfterWindow && sample.start > windowEnd) continue;
-      const clipped = clipSample(sample, parent.startMs, windowEnd);
-      if (clipped) target.push(clipped);
-    }
-  };
+  const windowEnd = input.parentRunning ? input.now ?? Date.now() : parent.endMs;
+  let total = metricsForSamples(parent.samples)?.tokensPerSecond ?? 0;
   for (const child of input.children) {
-    const inCurrentTurn = child.createdAt !== undefined && child.createdAt >= parent.startMs;
-    if (inCurrentTurn) {
-      const turns = childTurnSamples(child.messages, child.boundary);
-      const childSamples = [...turns.first];
-      addClipped(childSamples, turns.later, false);
-      addAgent(childSamples);
-      continue;
+    const spawned = child.createdAt !== undefined &&
+      child.createdAt >= parent.startMs && child.createdAt <= windowEnd;
+    // A background task can finish after its parent. Only its original execution
+    // gets that exception; later work must overlap this request.
+    const { first, later } = spawned
+      ? childTurnSamples(child.messages, child.boundary)
+      : { first: [], later: completedSamples(child.messages, child.boundary) };
+    for (const sample of later) {
+      const clipped = clipSample(sample, parent.startMs, windowEnd);
+      if (clipped) first.push(clipped);
     }
-    const childSamples: GenerationSample[] = [];
-    addClipped(childSamples, completedSamples(child.messages, child.boundary), false);
-    addAgent(childSamples);
+    total += metricsForSamples(first)?.tokensPerSecond ?? 0;
   }
-
-  if (!agentSpeeds.length) return undefined;
-  return { tokensPerSecond: agentSpeeds.reduce((total, speed) => total + speed, 0) };
+  return total > 0 ? { tokensPerSecond: total } : undefined;
 }
 
 export function buildStatuslineSnapshot(input: {
   messages: readonly SessionMessageInfo[];
+  generationReady?: boolean;
   models: readonly ModelInfo[] | undefined;
   sessions: readonly SessionInfo[];
   session?: SessionInfo;
@@ -480,7 +400,9 @@ export function buildStatuslineSnapshot(input: {
     gitDiff: input.gitDiff,
     contextUsed: usage?.used,
     contextLimit: usage?.limit,
-    generation: generationMetrics(input.messages, input.session?.revert?.messageID),
+    generation: input.generationReady === false
+      ? undefined
+      : generationMetrics(input.messages, input.session?.revert?.messageID),
     familyGeneration: input.familyGeneration,
     subagentCount: input.subagentCount,
     subagentDoneCount: input.subagentDoneCount,

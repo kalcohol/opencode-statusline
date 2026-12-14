@@ -61,12 +61,12 @@ describe("statusline view logic", () => {
       time: { created: 200 - index }
     })) as unknown as SessionMessageInfo[];
     const secondPage = [{ id: "m100", type: "user", time: { created: 100 } }] as unknown as SessionMessageInfo[];
-    const calls: Array<{ cursor?: string }> = [];
+    const calls: Array<{ cursor?: string; order?: string }> = [];
     const messages = await fetchSessionMessages(
       {
         message: {
           async list(input) {
-            calls.push({ cursor: input.cursor });
+            calls.push({ cursor: input.cursor, order: input.order });
             if (input.cursor === "older") return { data: secondPage, cursor: {} };
             return { data: firstPage, cursor: { next: "older" } };
           }
@@ -75,9 +75,45 @@ describe("statusline view logic", () => {
       "child"
     );
 
-    expect(calls).toEqual([{ cursor: undefined }, { cursor: "older" }]);
+    expect(calls).toEqual([{ order: "desc" }, { cursor: "older" }]);
     expect(messages[0]?.id).toBe("m100");
     expect(messages.at(-1)?.id).toBe("m200");
+  });
+
+  it("stops at the request input, not a synthetic child report, and reuses the cached prefix", async () => {
+    const user = { id: "input", type: "user", time: { created: 1 } } as SessionMessageInfo;
+    const report: SessionMessageInfo = {
+      id: "report", type: "synthetic", time: { created: 2 }, text: "task result",
+      metadata: { source: "subagent", childID: "child" }
+    };
+    const step = { id: "step", type: "assistant", time: { created: 3 } } as SessionMessageInfo;
+    const pages = [
+      { data: [step, report], cursor: { next: "older" } },
+      { data: [user], cursor: { next: "previous-request" } },
+      { data: [{ ...step, time: { created: 3, streamed: 4 } }], cursor: { next: "older" } }
+    ];
+    const limits: number[] = [];
+    const client = { message: { list: async ({ limit }: { limit?: number }) => {
+      limits.push(limit!);
+      return pages.shift()!;
+    } } };
+    const first = await fetchSessionMessages(client, "root", { currentTurnOnly: true });
+    expect(pages).toHaveLength(1);
+    expect(first[1]).toMatchObject({ text: "", metadata: report.metadata });
+    const next = await fetchSessionMessages(client, "root", { previous: first });
+    expect(next.map((message) => message.id)).toEqual(["input", "report", "step"]);
+    expect(next.at(-1)?.time).toMatchObject({ streamed: 4 });
+    expect(pages).toHaveLength(0);
+    expect(limits).toEqual([100, 100, 20]);
+  });
+
+  it("preserves firstToken when the live store only has the final usage", () => {
+    const step = {
+      id: "step", type: "assistant", time: { created: 1, streamed: 8, completed: 9 },
+      tokens: { input: 100, output: 50, reasoning: 0, cache: { read: 0, write: 0 } }
+    } as SessionMessageInfo;
+    const direct = { ...step, time: { ...step.time, firstToken: 6 } };
+    expect(selectSessionMessages([step], [direct])[0]?.time).toMatchObject({ firstToken: 6 });
   });
 
   it("merges direct and store messages by id with the store winning conflicts", () => {
@@ -113,8 +149,8 @@ describe("statusline view logic", () => {
     expect(fresh?.type === "assistant" ? fresh.time.streamed : undefined).toBe(2);
   });
 
-  it("targets each descendant until a non-empty sync succeeds", () => {
-    const synced = new Set<string>();
+  it("targets new descendants and those with a changed revision", () => {
+    const synced = new Map<string, string>();
 
     expect(
       familySyncTargets({
@@ -122,15 +158,16 @@ describe("statusline view logic", () => {
         currentSessionID: "root",
         synced
       })
-    ).toEqual(["child", "grandchild"]);
+    ).toEqual([{ id: "child" }, { id: "grandchild" }]);
 
-    synced.add("child");
+    synced.set("child", "");
+    synced.set("grandchild", "old");
     expect(
       familySyncTargets({
-        sessions: subtree,
+        sessions: [...subtree.slice(0, 2), { id: "grandchild", revision: "new" }],
         currentSessionID: "root",
         synced
       })
-    ).toEqual(["grandchild"]);
+    ).toEqual([{ id: "grandchild", revision: "new" }]);
   });
 });
