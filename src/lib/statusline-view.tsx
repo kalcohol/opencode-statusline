@@ -104,6 +104,14 @@ export function Statusline(props: {
     return selectSessionMessages(fromStore, fetchedMessages()[sessionID]);
   };
   const messages = createMemo(() => messagesFor(props.sessionID));
+  const dropFetchedMessages = (sessionID: string) => {
+    setFetchedMessages((previous) => {
+      if (!(sessionID in previous)) return previous;
+      const next = { ...previous };
+      delete next[sessionID];
+      return next;
+    });
+  };
   const syncChildMessages = async (sessionID: string): Promise<void> => {
     if (!props.fields.includes("family_generation") && !props.fields.includes("subagent_status")) return;
     const version = (messageVersions.get(sessionID) ?? 0) + 1;
@@ -112,20 +120,28 @@ export function Statusline(props: {
     try {
       const data = await fetchSessionMessages(props.context.client, sessionID);
       if (messageVersions.get(sessionID) !== version) return;
-      if (data.length > 0) {
-        setFetchedMessages((previous) => ({ ...previous, [sessionID]: data }));
-      }
+      setFetchedMessages((previous) => ({ ...previous, [sessionID]: data }));
     } catch (error) {
       directError = error;
     }
     if (directError === undefined) return;
     try {
       await props.context.data.session.message.sync(sessionID);
-      if (props.context.data.session.message.list(sessionID).length > 0) return;
+      if (props.context.data.session.message.list(sessionID).length > 0) {
+        dropFetchedMessages(sessionID);
+        return;
+      }
     } catch {
       // Fall through to the direct-fetch error so the controller retries.
     }
     throw directError;
+  };
+  const invalidateSessionMessages = (sessionID: string, refetch: boolean) => {
+    messageVersions.set(sessionID, (messageVersions.get(sessionID) ?? 0) + 1);
+    dropFetchedMessages(sessionID);
+    if (!refetch || !props.fields.includes("family_generation")) return;
+    if (sessionID !== props.sessionID && !sessions().some((item) => item.id === sessionID)) return;
+    void syncChildMessages(sessionID).catch(() => undefined);
   };
   const location = createMemo(
     () => session()?.location ?? props.context.location ?? props.context.data.location.default()
@@ -305,6 +321,12 @@ export function Statusline(props: {
   const onStepFinished = (event: { data: { sessionID: string } }) => {
     if (props.fields.includes("family_generation")) refreshChildMessage(event.data.sessionID);
   };
+  const onRevert = (event: { data: { sessionID: string } }) => {
+    invalidateSessionMessages(event.data.sessionID, true);
+  };
+  const onDeleted = (event: { data: { sessionID: string } }) => {
+    invalidateSessionMessages(event.data.sessionID, false);
+  };
   const onCredential = () => {
     events.credentialChanged();
   };
@@ -315,6 +337,9 @@ export function Statusline(props: {
     props.context.data.on("session.execution.interrupted", onFailed),
     props.context.data.on("session.step.ended", onStepFinished),
     props.context.data.on("session.step.failed", onStepFinished),
+    props.context.data.on("session.revert.cleared", onRevert),
+    props.context.data.on("session.revert.committed", onRevert),
+    props.context.data.on("session.deleted", onDeleted),
     props.context.data.on("credential.updated", onCredential),
     props.context.data.on("credential.switched", onCredential),
     props.context.data.on("integration.updated", onCredential)

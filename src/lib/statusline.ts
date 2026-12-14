@@ -168,8 +168,10 @@ export function contextUsage(
   return { used, limit: modelInfo?.limit.context };
 }
 
+type AssistantTime = SessionMessageAssistant["time"] & { firstToken?: number };
+
 function stepStartMs(step: SessionMessageAssistant): number {
-  const firstToken = (step.time as { firstToken?: unknown }).firstToken;
+  const firstToken = (step.time as AssistantTime).firstToken;
   return typeof firstToken === "number" && Number.isFinite(firstToken) && firstToken > step.time.created
     ? firstToken
     : step.time.created;

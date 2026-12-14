@@ -85,7 +85,7 @@ prompt.footer.file
 | session family | `context.data.session.family(id)` |
 | session cost/tokens | `SessionInfo.cost` / `SessionInfo.tokens` |
 | context tokens | `context.data.session.message.list(id)` + 最後の usage 付き assistant |
-| subagent transcript | host message store を優先し、未フォローの subagent は `context.client.message.list()` で直接読み込み（OpenCode 2.5 native TUI 対応） |
+| subagent transcript | host message store と `context.client.message.list()` の直接読み込みをマージ（OpenCode 2.5 native TUI の未フォロー subagent も対象、直近最大 1000 件） |
 | context limit | `context.data.location.model.list(location)` |
 | branch | `context.data.location.vcs.info(location)?.branch.current` |
 | git diff stats | `context.client.vcs.status({ location })` |
@@ -98,7 +98,7 @@ V2 データは reactive なので、以下は不要です。
 
 - `model.json` polling
 - `session_prompt` wrapping
-- child session SDK traversal
+- 手動の child session 全量走査（未フォロー subagent transcript のオンデマンド直接読み込みのみ）
 - `git diff` subprocess
 - event 後の遅延再構築
 - 手動 dialog lifecycle / esc binding

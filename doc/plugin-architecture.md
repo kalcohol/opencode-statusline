@@ -85,7 +85,7 @@ prompt.footer.file
 | session/family | `context.data.session.family(id)` |
 | session cost/tokens | `SessionInfo.cost` / `SessionInfo.tokens` |
 | context tokens | `context.data.session.message.list(id)` + 最后一条带 token 的 assistant |
-| subagent transcript | 优先 host message store；未跟随的 subagent 用 `context.client.message.list()` 直接读取（兼容 OpenCode 2.5 native TUI） |
+| subagent transcript | 合并 host message store 与 `context.client.message.list()` 直接读取（OpenCode 2.5 native TUI 未跟随的 subagent 也能计入；最多读取最近 1000 条） |
 | model context limit | `context.data.location.model.list(location)` |
 | branch | `context.data.location.vcs.info(location)?.branch.current` |
 | git diff stats | `context.client.vcs.status({ location })` |
@@ -98,7 +98,7 @@ V2 数据是响应式的，因此不再需要：
 
 - `model.json` 轮询
 - 手写 `session_prompt` 包装
-- child session SDK 遍历
+- 手写 child session 全量状态遍历（仅按需直接读取未跟随的 subagent transcript）
 - `git diff` 子进程
 - 事件后延迟重建整个 statusline
 - 手写 dialog 生命周期和 esc 绑定

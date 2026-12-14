@@ -85,7 +85,7 @@ The plugin uses `append: "prompt.footer.status"`, after location and before the 
 | Session family | `context.data.session.family(id)` |
 | Session cost/tokens | `SessionInfo.cost` / `SessionInfo.tokens` |
 | Context tokens | `context.data.session.message.list(id)` + last assistant with usage |
-| Subagent transcript | Host message store first; unfollowed subagents are read directly with `context.client.message.list()` (OpenCode 2.5 native TUI) |
+| Subagent transcript | Host message store merged with direct `context.client.message.list()` reads (OpenCode 2.5 native TUI unfollowed subagents included; up to the latest 1000 messages) |
 | Context limit | `context.data.location.model.list(location)` |
 | Branch | `context.data.location.vcs.info(location)?.branch.current` |
 | Git diff stats | `context.client.vcs.status({ location })` |
@@ -98,7 +98,7 @@ V2 data is reactive, so the plugin no longer needs:
 
 - `model.json` polling
 - `session_prompt` wrapping
-- child-session SDK traversal
+- manual full child-session traversal (only on-demand direct reads for unfollowed subagent transcripts)
 - `git diff` subprocesses
 - delayed full rebuilds after events
 - manual dialog lifecycle / esc bindings

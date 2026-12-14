@@ -23,7 +23,7 @@ type MessageListClient = {
 
 const SESSION_MESSAGES_TIMEOUT_MS = 12_000;
 const SESSION_MESSAGES_PAGE_SIZE = 100;
-const SESSION_MESSAGES_MAX_PAGES = 5;
+const SESSION_MESSAGES_MAX_PAGES = 10;
 
 /**
  * Fetches a child session transcript directly. Native OpenCode 2.5 TUI hosts leave

@@ -28,6 +28,8 @@ export class StatuslineEvents {
   private readonly sessionVersions = new Map<string, number>();
   private badge: BadgeState = { count: 0 };
   private badgeGeneration = 0;
+  private lifecycle = 0;
+  private disposed = false;
   private timer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(private readonly dependencies: StatuslineEventsDependencies) {}
@@ -91,6 +93,8 @@ export class StatuslineEvents {
   }
 
   syncFamily(sessions: readonly SessionIdentity[]): void {
+    if (this.disposed) return;
+    const lifecycle = this.lifecycle;
     const targets = familySyncTargets({
       sessions,
       currentSessionID: this.dependencies.currentSessionID(),
@@ -102,6 +106,7 @@ export class StatuslineEvents {
       void this.dependencies
         .syncMessages(sessionID)
         .then(() => {
+          if (this.disposed || lifecycle !== this.lifecycle) return;
           this.familyRetryAttempts.delete(sessionID);
           this.clearFamilyRetry(sessionID);
           if (this.dependencies.messages(sessionID).length === 0) return;
@@ -109,15 +114,17 @@ export class StatuslineEvents {
           this.dependencies.refresh();
         })
         .catch(() => {
-          this.scheduleFamilyRetry(sessionID);
+          if (this.disposed || lifecycle !== this.lifecycle) return;
+          this.scheduleFamilyRetry(sessionID, lifecycle);
         })
         .finally(() => {
-          this.familySyncing.delete(sessionID);
+          if (lifecycle === this.lifecycle) this.familySyncing.delete(sessionID);
         });
     }
   }
 
   resetSession(): void {
+    this.lifecycle += 1;
     this.badgeGeneration += 1;
     this.tracker.reset();
     this.familySynced.clear();
@@ -132,6 +139,7 @@ export class StatuslineEvents {
   }
 
   dispose(): void {
+    this.disposed = true;
     this.resetSession();
   }
 
@@ -148,7 +156,7 @@ export class StatuslineEvents {
     this.familyRetry.delete(sessionID);
   }
 
-  private scheduleFamilyRetry(sessionID: string): void {
+  private scheduleFamilyRetry(sessionID: string, lifecycle: number): void {
     if (this.familyRetry.has(sessionID)) return;
     const attempts = (this.familyRetryAttempts.get(sessionID) ?? 0) + 1;
     if (attempts > 5) return;
@@ -156,6 +164,7 @@ export class StatuslineEvents {
     this.familyRetry.set(
       sessionID,
       setTimeout(() => {
+        if (this.disposed || lifecycle !== this.lifecycle) return;
         this.familyRetry.delete(sessionID);
         this.dependencies.refresh();
       }, Math.min(30_000, attempts * 5_000))
