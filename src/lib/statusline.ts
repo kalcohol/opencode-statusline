@@ -333,15 +333,17 @@ function completedSamples(
   return samples;
 }
 
-function firstTurnSamples(
+function childTurnSamples(
   messages: readonly SessionMessageInfo[],
   boundary?: string
-): GenerationSample[] {
+): { first: GenerationSample[]; later: GenerationSample[] } {
   const boundaryIndex = boundary ? messages.findIndex((message) => message.id === boundary) : -1;
-  if (boundary && boundaryIndex === -1) return [];
+  if (boundary && boundaryIndex === -1) return { first: [], later: [] };
   const limit = boundaryIndex === -1 ? messages.length : boundaryIndex;
   let started = false;
-  const samples: GenerationSample[] = [];
+  let firstEnded = false;
+  const first: GenerationSample[] = [];
+  const later: GenerationSample[] = [];
   for (let index = 0; index < limit; index += 1) {
     const message = messages[index];
     if (!started) {
@@ -351,14 +353,19 @@ function firstTurnSamples(
       }
       // Assistant/idle rows before the first input mean the page starts inside
       // an already-running or truncated turn; do not attribute a later turn.
-      if (message.type === "assistant" || message.type === "idle") return [];
+      if (message.type === "assistant" || message.type === "idle") return { first: [], later: [] };
       continue;
     }
-    if (message.type === "idle") return samples;
+    if (!firstEnded && message.type === "idle") {
+      firstEnded = true;
+      continue;
+    }
     const sample = sampleForMessage(message);
-    if (sample) samples.push(sample);
+    if (!sample) continue;
+    if (firstEnded) later.push(sample);
+    else first.push(sample);
   }
-  return started ? samples : [];
+  return { first, later };
 }
 
 function clipSample(
@@ -421,23 +428,29 @@ export function familyGenerationMetrics(input: {
   };
 
   addAgent(parent.samples);
+  const addClipped = (
+    target: GenerationSample[],
+    samples: readonly GenerationSample[],
+    allowAfterWindow: boolean
+  ) => {
+    for (const sample of samples) {
+      if (sample.end < parent.startMs) continue;
+      if (!allowAfterWindow && sample.start > windowEnd) continue;
+      const clipped = clipSample(sample, parent.startMs, windowEnd);
+      if (clipped) target.push(clipped);
+    }
+  };
   for (const child of input.children) {
     const inCurrentTurn = child.createdAt !== undefined && child.createdAt >= parent.startMs;
-    const allChildSamples = completedSamples(child.messages, child.boundary);
-    const backgroundContinuation =
-      inCurrentTurn &&
-      !input.parentRunning &&
-      allChildSamples.some((sample) => sample.end > windowEnd);
-    if (backgroundContinuation) {
-      addAgent(firstTurnSamples(child.messages, child.boundary));
+    if (inCurrentTurn) {
+      const turns = childTurnSamples(child.messages, child.boundary);
+      const childSamples = [...turns.first];
+      addClipped(childSamples, turns.later, false);
+      addAgent(childSamples);
       continue;
     }
     const childSamples: GenerationSample[] = [];
-    for (const sample of allChildSamples) {
-      if (sample.end < parent.startMs || (!inCurrentTurn && sample.start > windowEnd)) continue;
-      const clipped = clipSample(sample, parent.startMs, windowEnd);
-      if (clipped) childSamples.push(clipped);
-    }
+    addClipped(childSamples, completedSamples(child.messages, child.boundary), false);
     addAgent(childSamples);
   }
 
