@@ -1,5 +1,5 @@
 import type { SessionMessageInfo } from "@opencode/client";
-import { generationMetricsAfter } from "./statusline.js";
+import { generationMetrics, generationMetricsAfter } from "./statusline.js";
 import { SubagentBadgeTracker } from "./subagent-badge.js";
 import { familySyncTargets, isSubtreeSession, type SessionIdentity } from "./statusline-view-logic.js";
 
@@ -22,8 +22,12 @@ export type StatuslineEventsDependencies = {
 export class StatuslineEvents {
   private readonly tracker = new SubagentBadgeTracker();
   private readonly familySynced = new Set<string>();
+  private readonly familySyncing = new Set<string>();
+  private readonly familyRetry = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly familyRetryAttempts = new Map<string, number>();
+  private readonly sessionVersions = new Map<string, number>();
   private badge: BadgeState = { count: 0 };
-  private version = 0;
+  private badgeGeneration = 0;
   private timer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(private readonly dependencies: StatuslineEventsDependencies) {}
@@ -31,7 +35,7 @@ export class StatuslineEvents {
   start(sessionID: string): void {
     if (!this.inSubtree(sessionID)) return;
     this.tracker.start(sessionID, this.dependencies.messages(sessionID).at(-1)?.id);
-    this.version += 1;
+    this.bumpSession(sessionID);
   }
 
   success(sessionID: string): void {
@@ -45,28 +49,30 @@ export class StatuslineEvents {
     this.setBadge({ count: this.badge.count + 1 });
     if (this.timer) clearTimeout(this.timer);
     this.timer = setTimeout(() => {
+      this.badgeGeneration += 1;
+      this.timer = undefined;
       this.tracker.clearDone();
       this.setBadge({ count: 0 });
     }, 8_000);
 
-    if (finished.afterID === undefined) return;
-    const version = ++this.version;
-    const speed = () =>
-      generationMetricsAfter(this.dependencies.messages(sessionID), finished.afterID!)
-        ?.tokensPerSecond;
+    const version = this.bumpSession(sessionID);
+    const generation = ++this.badgeGeneration;
+    const speed = () => {
+      const messages = this.dependencies.messages(sessionID);
+      return finished.afterID === undefined
+        ? generationMetrics(messages)?.tokensPerSecond
+        : generationMetricsAfter(messages, finished.afterID)?.tokensPerSecond;
+    };
 
     const immediate = speed();
-    if (immediate !== undefined) {
-      this.setBadge({ ...this.badge, speed: immediate });
-      return;
-    }
+    if (immediate !== undefined) this.setBadge({ ...this.badge, speed: immediate });
 
     void this.dependencies
       .syncMessages(sessionID)
       .then(() => {
-        if (version !== this.version) return;
+        if (generation !== this.badgeGeneration || version !== this.sessionVersions.get(sessionID)) return;
         const synced = speed();
-        if (synced !== undefined) this.setBadge({ ...this.badge, speed: synced });
+        if (synced !== undefined && synced !== immediate) this.setBadge({ ...this.badge, speed: synced });
       })
       .catch(() => undefined);
   }
@@ -88,22 +94,38 @@ export class StatuslineEvents {
     const targets = familySyncTargets({
       sessions,
       currentSessionID: this.dependencies.currentSessionID(),
-      synced: this.familySynced,
-      messages: this.dependencies.messages
+      synced: this.familySynced
     });
     for (const sessionID of targets) {
-      this.familySynced.add(sessionID);
+      if (this.familySyncing.has(sessionID)) continue;
+      this.familySyncing.add(sessionID);
       void this.dependencies
         .syncMessages(sessionID)
-        .then(() => this.dependencies.refresh())
-        .catch(() => undefined);
+        .then(() => {
+          this.familyRetryAttempts.delete(sessionID);
+          this.clearFamilyRetry(sessionID);
+          if (this.dependencies.messages(sessionID).length === 0) return;
+          this.familySynced.add(sessionID);
+          this.dependencies.refresh();
+        })
+        .catch(() => {
+          this.scheduleFamilyRetry(sessionID);
+        })
+        .finally(() => {
+          this.familySyncing.delete(sessionID);
+        });
     }
   }
 
   resetSession(): void {
-    this.version += 1;
+    this.badgeGeneration += 1;
     this.tracker.reset();
     this.familySynced.clear();
+    this.familySyncing.clear();
+    for (const timer of this.familyRetry.values()) clearTimeout(timer);
+    this.familyRetry.clear();
+    this.familyRetryAttempts.clear();
+    this.sessionVersions.clear();
     if (this.timer) clearTimeout(this.timer);
     this.timer = undefined;
     this.setBadge({ count: 0 });
@@ -111,6 +133,33 @@ export class StatuslineEvents {
 
   dispose(): void {
     this.resetSession();
+  }
+
+  private bumpSession(sessionID: string): number {
+    const next = (this.sessionVersions.get(sessionID) ?? 0) + 1;
+    this.sessionVersions.set(sessionID, next);
+    return next;
+  }
+
+  private clearFamilyRetry(sessionID: string): void {
+    const timer = this.familyRetry.get(sessionID);
+    if (!timer) return;
+    clearTimeout(timer);
+    this.familyRetry.delete(sessionID);
+  }
+
+  private scheduleFamilyRetry(sessionID: string): void {
+    if (this.familyRetry.has(sessionID)) return;
+    const attempts = (this.familyRetryAttempts.get(sessionID) ?? 0) + 1;
+    if (attempts > 5) return;
+    this.familyRetryAttempts.set(sessionID, attempts);
+    this.familyRetry.set(
+      sessionID,
+      setTimeout(() => {
+        this.familyRetry.delete(sessionID);
+        this.dependencies.refresh();
+      }, Math.min(30_000, attempts * 5_000))
+    );
   }
 
   private inSubtree(sessionID: string): boolean {

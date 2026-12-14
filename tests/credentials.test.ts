@@ -138,15 +138,98 @@ describe("V2 credential resolution", () => {
     });
   });
 
-  it("isolates credential fingerprints by value, active state, and integration", () => {
+  it("ignores inactive and blank credentials and falls back to env", () => {
+    process.env.DEEPSEEK_API_KEY = "env-key";
+    expect(
+      resolveApiCredential({
+        env: ["DEEPSEEK_API_KEY"],
+        credentials: [keyEntry({ integrationID: "deepseek", key: "old", active: false })],
+        integrationIDs: ["deepseek"]
+      })
+    ).toEqual({
+      token: "env-key",
+      source: { type: "env", label: "DEEPSEEK_API_KEY" }
+    });
+
+    expect(
+      resolveApiCredential({
+        env: ["DEEPSEEK_API_KEY"],
+        credentials: [keyEntry({ integrationID: "deepseek", key: "   ", active: true })],
+        integrationIDs: ["deepseek"]
+      })
+    ).toEqual({
+      token: "env-key",
+      source: { type: "env", label: "DEEPSEEK_API_KEY" }
+    });
+  });
+
+  it("does not let an empty key for an earlier integration mask a usable key", () => {
+    const credential = resolveApiCredential({
+      env: [],
+      credentials: [
+        keyEntry({ integrationID: "kimi-for-coding", label: "empty", key: "", active: true }),
+        keyEntry({ integrationID: "kimi-code", label: "good", key: "saved-key", active: true })
+      ],
+      integrationIDs: ["kimi-for-coding", "kimi-code"]
+    });
+
+    expect(credential).toEqual({
+      token: "saved-key",
+      source: { type: "credential", label: "good" }
+    });
+  });
+
+  it("rejects blank OAuth access tokens and trims metadata", () => {
+    expect(
+      resolveOAuthCredential({
+        credentials: [oauthEntry({ integrationID: "openai", access: "   ", active: true })],
+        integrationIDs: ["openai"]
+      })
+    ).toBeUndefined();
+    expect(
+      resolveOAuthCredential({
+        credentials: [
+          oauthEntry({
+            integrationID: "openai",
+            access: " access ",
+            active: true,
+            metadata: { accountID: " account-1 " }
+          })
+        ],
+        integrationIDs: ["openai"]
+      })
+    ).toMatchObject({
+      access: "access",
+      accountId: "account-1",
+      refresh: "refresh"
+    });
+  });
+
+  it("isolates credential fingerprints by value, active state, integration, and metadata", () => {
     const first = credentialFingerprint([
       keyEntry({ integrationID: "openrouter", label: "a", key: "key-a", active: true })
     ]);
     const second = credentialFingerprint([
       keyEntry({ integrationID: "openrouter", label: "a", key: "key-b", active: true })
     ]);
+    const inactive = credentialFingerprint([
+      keyEntry({ integrationID: "openrouter", label: "a", key: "key-a", active: false })
+    ]);
+    const external = (account: string) =>
+      credentialFingerprint([
+        {
+          id: "console",
+          integrationID: "opencode",
+          label: "Console",
+          active: true,
+          value: { type: "external", methodID: "console", metadata: { account } }
+        }
+      ]);
 
     expect(first).not.toBe(second);
+    expect(first).not.toBe(inactive);
+    expect(external("a")).not.toBe(external("b"));
+    expect(first).not.toContain("key-a");
     expect(describeCredentialSource({ type: "credential", label: "a" })).toBe("credential:a");
   });
 });

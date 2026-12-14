@@ -1,5 +1,5 @@
 /** @jsxImportSource @opentui/solid */
-import type { SessionInfo } from "@opencode/client";
+import type { SessionInfo, SessionMessageInfo } from "@opencode/client";
 import type { Context } from "@opencode/plugin/tui/context";
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import type { UsageReport } from "./providers.js";
@@ -17,6 +17,7 @@ import {
 import type { StatuslineFieldID } from "./statusline-config.js";
 import { clearQuotaCaches, loadQuotaReport } from "./quota.js";
 import { StatuslineEvents } from "./statusline-events.js";
+import { fetchSessionMessages, selectSessionMessages } from "./statusline-view-logic.js";
 
 const QUOTA_FIELDS: readonly StatuslineFieldID[] = ["quota_5h", "quota_weekly", "provider_balance"];
 
@@ -92,13 +93,51 @@ export function Statusline(props: {
   const [quotaReport, setQuotaReport] = createSignal<KeyedValue<UsageReport>>();
   const [refreshTick, setRefreshTick] = createSignal(0);
   const [subagentDone, setSubagentDone] = createSignal<{ count: number; speed?: number }>({ count: 0 });
+  const [fetchedMessages, setFetchedMessages] = createSignal<
+    Record<string, readonly SessionMessageInfo[]>
+  >({});
+  const messageVersions = new Map<string, number>();
 
   const session = createMemo(() => props.context.data.session.get(props.sessionID));
-  const messages = createMemo(() => props.context.data.session.message.list(props.sessionID));
+  const messagesFor = (sessionID: string): readonly SessionMessageInfo[] => {
+    const fromStore = props.context.data.session.message.list(sessionID);
+    return selectSessionMessages(fromStore, fetchedMessages()[sessionID]);
+  };
+  const messages = createMemo(() => messagesFor(props.sessionID));
+  const syncChildMessages = async (sessionID: string): Promise<void> => {
+    if (!props.fields.includes("family_generation") && !props.fields.includes("subagent_status")) return;
+    const version = (messageVersions.get(sessionID) ?? 0) + 1;
+    messageVersions.set(sessionID, version);
+    let directError: unknown;
+    try {
+      const data = await fetchSessionMessages(props.context.client, sessionID);
+      if (messageVersions.get(sessionID) !== version) return;
+      if (data.length > 0) {
+        setFetchedMessages((previous) => ({ ...previous, [sessionID]: data }));
+      }
+    } catch (error) {
+      directError = error;
+    }
+    if (directError === undefined) return;
+    try {
+      await props.context.data.session.message.sync(sessionID);
+      if (props.context.data.session.message.list(sessionID).length > 0) return;
+    } catch {
+      // Fall through to the direct-fetch error so the controller retries.
+    }
+    throw directError;
+  };
   const location = createMemo(
     () => session()?.location ?? props.context.location ?? props.context.data.location.default()
   );
-  const locationKey = createMemo(() => location()?.directory ?? "");
+  const locationKey = createMemo(() => {
+    const target = location() as
+      | { directory: string; workspaceID?: string; workspace?: string }
+      | undefined;
+    return target
+      ? `${target.directory}\u0000${target.workspaceID ?? target.workspace ?? ""}`
+      : "";
+  });
   const vcs = createMemo(() => props.context.data.location.vcs.info(location()));
   const hasVcs = createMemo(() => hasVcsProvider(vcs()));
   const models = createMemo(() => props.context.data.location.model.list(location()));
@@ -139,8 +178,9 @@ export function Statusline(props: {
       children: sessions()
         .filter((item) => item.id !== props.sessionID)
         .map((item) => ({
-          messages: props.context.data.session.message.list(item.id),
-          boundary: item.revert?.messageID
+          messages: messagesFor(item.id),
+          boundary: item.revert?.messageID,
+          createdAt: item.time.created
         }))
     });
   });
@@ -158,8 +198,8 @@ export function Statusline(props: {
   const events = new StatuslineEvents({
     currentSessionID: () => props.sessionID,
     subtree: () => sessions(),
-    messages: (sessionID) => props.context.data.session.message.list(sessionID),
-    syncMessages: (sessionID) => props.context.data.session.message.sync(sessionID),
+    messages: (sessionID) => messagesFor(sessionID),
+    syncMessages: syncChildMessages,
     clearQuotaCaches,
     resetQuota: () => {
       quotaVersion += 1;
@@ -178,7 +218,14 @@ export function Statusline(props: {
 
   createEffect(() => {
     if (!wantFamily()) return;
+    refreshTick();
     events.syncFamily(sessions());
+  });
+
+  createEffect(() => {
+    if (!wantFamily()) return;
+    const sessionID = props.sessionID;
+    void syncChildMessages(sessionID).catch(() => undefined);
   });
 
   createEffect(() => {
@@ -234,17 +281,33 @@ export function Statusline(props: {
     const sessionID = props.sessionID;
     if (sessionID === activeSessionID) return;
     activeSessionID = sessionID;
+    messageVersions.clear();
+    setFetchedMessages({});
     events.resetSession();
   });
 
+  const refreshChildMessage = (sessionID: string) => {
+    if (
+      sessionID !== props.sessionID &&
+      !sessions().some((item) => item.id === sessionID)
+    ) {
+      return;
+    }
+    void syncChildMessages(sessionID).catch(() => undefined);
+  };
+
   const onExecutionStarted = (event: { data: { sessionID: string } }) => {
     events.start(event.data.sessionID);
+    if (props.fields.includes("family_generation")) refreshChildMessage(event.data.sessionID);
   };
   const onSucceeded = (event: { data: { sessionID: string } }) => {
     events.success(event.data.sessionID);
   };
   const onFailed = (event: { data: { sessionID: string } }) => {
     events.fail(event.data.sessionID);
+  };
+  const onStepFinished = (event: { data: { sessionID: string } }) => {
+    if (props.fields.includes("family_generation")) refreshChildMessage(event.data.sessionID);
   };
   const onCredential = () => {
     events.credentialChanged();
@@ -254,6 +317,8 @@ export function Statusline(props: {
     props.context.data.on("session.execution.succeeded", onSucceeded),
     props.context.data.on("session.execution.failed", onFailed),
     props.context.data.on("session.execution.interrupted", onFailed),
+    props.context.data.on("session.step.ended", onStepFinished),
+    props.context.data.on("session.step.failed", onStepFinished),
     props.context.data.on("credential.updated", onCredential),
     props.context.data.on("credential.switched", onCredential),
     props.context.data.on("integration.updated", onCredential)
@@ -264,6 +329,7 @@ export function Statusline(props: {
   onCleanup(() => {
     diffVersion += 1;
     quotaVersion += 1;
+    messageVersions.clear();
     events.dispose();
     clearInterval(refreshInterval);
     for (const unsubscribe of unsubscribers) unsubscribe();
@@ -277,7 +343,7 @@ export function Statusline(props: {
         sessions: sessions(),
         session: session(),
         repo: statuslineRepoName(session(), location()?.directory),
-        branch: vcs()?.branch.current,
+        branch: vcs()?.branch?.current,
         gitDiff: visibleGitDiff(),
         familyGeneration: familyGeneration(),
         subagentCount: subagentCount(),

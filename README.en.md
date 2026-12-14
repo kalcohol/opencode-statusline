@@ -79,7 +79,7 @@ Show the current provider's quota/balance. OpenCode Go has two paths: a provider
 | `context_length` | Context limit | no |
 | `context_window` | Used/total context | yes |
 | `generation_metrics` | Current session turn generation speed `gen 42 tok/s` | no |
-| `family_generation` | Current session + active subagents wall-clock union speed `all gen 42 tok/s`; off by default | no |
+| `family_generation` | Sum of current session and all subagent generation speeds within the current turn `all gen 42 tok/s`; off by default | no |
 | `subagent_status` | Running subagent count; briefly shows `sub N done` with speed when available | running count only |
 | `agent_status` | Main session running state | yes (spinner) |
 | `quota_5h` | Provider 5h quota percent | Console/Go only |
@@ -97,9 +97,9 @@ repo | branch | git_diff_stats | quota_5h | quota_weekly | provider_balance
 
 Duplicate fields remain available but are omitted from defaults.
 
-`generation_metrics` uses V2 step-level `streamed - created` for the current session only. V2 has no reliable text-part first-token timestamp, so the plugin does not report TTFT.
+`generation_metrics` uses step-level `streamed - (firstToken ?? created)` for the current session only. OpenCode V2 (2.5+) records provide `firstToken` to exclude TTFT from decode speed; older records fall back to `created`. The plugin does not display a TTFT field.
 
-`family_generation` is off by default. It unions the `[created, streamed]` intervals of the current session and subagents, so concurrent subagents do not double-count overlapping time. It is omitted when messages or turn attribution are incomplete.
+`family_generation` is off by default. It sums generation speeds for the current session and every subagent in the current turn window: each agent first computes its own average as `sum(output + reasoning) / union(firstToken ?? created, streamed)`, then the agent speeds are added. Thus `all gen` equals the main agent `gen` plus every subagent speed, for both sequential and concurrent work. All completed subagent turns in the current turn and background subagents created in the current turn are included. It is omitted when messages are not synced or the current turn boundary is unclear.
 
 ## Providers
 
@@ -127,7 +127,7 @@ See [doc/provider-query-methods.en.md](doc/provider-query-methods.en.md) for end
 
 ## Storage
 
-Field selection is stored through `context.storage.store` and namespaced by the plugin id. On the first launch without V2 settings, the plugin imports the field selection from the legacy `statusline-plugin.json` (`OPENCODE_STATUSLINE_CONFIG`, `XDG_DATA_HOME`, or the data directory) once; after that only the V2 store is read. `OPENCODE_STATUSLINE_STATE_DIR` is no longer needed.
+Field selection is stored through `context.storage.store` and namespaced by the plugin id. On the first launch without V2 settings, the plugin imports the field selection from the legacy `statusline-plugin.json` (`OPENCODE_STATUSLINE_CONFIG`, `OPENCODE_STATUSLINE_DATA_DIR`, `XDG_DATA_HOME`, or the default data directory) once; after that only the V2 store is read. `OPENCODE_STATUSLINE_STATE_DIR` is no longer needed.
 
 ## Development
 

@@ -47,7 +47,7 @@ Headers：
 ```text
 Authorization: <token>
 Content-Type: application/json
-User-Agent: OpenCode-Statusline/0.1
+User-Agent: OpenCode-Statusline/0.2
 ```
 
 token は `Bearer ` prefix なしでそのまま送ります。
@@ -98,7 +98,7 @@ Headers：
 
 ```text
 Authorization: Bearer <token>
-User-Agent: OpenCode-Statusline/0.1
+User-Agent: OpenCode-Statusline/0.2
 ```
 
 Supported response variants：
@@ -147,7 +147,7 @@ Headers：
 
 ```text
 Authorization: Bearer <token>
-User-Agent: OpenCode-Statusline/0.1
+User-Agent: OpenCode-Statusline/0.2
 ```
 
 Response shape：
@@ -193,7 +193,7 @@ Headers：
 
 ```text
 Cookie: <XIAOMI_MIMO_SESSION_COOKIE>
-User-Agent: OpenCode-Statusline/0.1
+User-Agent: OpenCode-Statusline/0.2
 ```
 
 Response shape：
@@ -239,7 +239,7 @@ Headers：
 
 ```text
 Authorization: Bearer <token>
-User-Agent: OpenCode-Statusline/0.1
+User-Agent: OpenCode-Statusline/0.2
 ```
 
 Response shape：
@@ -272,7 +272,7 @@ Headers：
 
 ```text
 Authorization: Bearer <token>
-User-Agent: OpenCode-Statusline/0.1
+User-Agent: OpenCode-Statusline/0.2
 ```
 
 Response shape：
@@ -321,7 +321,7 @@ data.go = {
 ```text
 GET https://opencode.ai/zen/go/v1/usage
 Authorization: Bearer <token>
-User-Agent: OpenCode-Statusline/0.1
+User-Agent: OpenCode-Statusline/0.2
 ```
 
 この経路は `opencode-go`/`opencodego` integration の key または `OPENCODE_API_KEY` だけを受け入れます。Console OAuth/key はこの endpoint に送信しません。
@@ -371,7 +371,7 @@ Headers：
 ```text
 Authorization: Bearer <oauth-access-token>
 ChatGPT-Account-Id: <accountId>
-User-Agent: OpenCode-Statusline/0.1
+User-Agent: OpenCode-Statusline/0.2
 ```
 
 plugin は V2 credential の `access`、`expires`、optional `metadata.accountID` を読みます。`accountID` がない場合は JWT claim `https://api.openai.com/auth.chatgpt_account_id` の decode を試みます。OpenCode Console (`opencode`) の OAuth credential は意図的に除外します。

@@ -41,6 +41,7 @@ async function saveFields(
 ): Promise<boolean> {
   try {
     await update((draft) => {
+      if (Array.isArray(draft)) throw new Error("Stored statusline settings must be an object");
       draft.version = STATUSLINE_CONFIG_VERSION;
       draft.fields = [...fields];
     });
@@ -54,6 +55,40 @@ async function saveFields(
   }
 }
 
+async function initializeSettings(
+  context: Context,
+  update: UpdateSettings
+): Promise<boolean> {
+  try {
+    await update((draft) => {
+      if (Array.isArray(draft)) throw new Error("Stored statusline settings must be an object");
+      if (draft.version === 0) {
+        draft.version = STATUSLINE_CONFIG_VERSION;
+        draft.fields = normalizeStatuslineFields(
+          loadLegacyStatuslineFields() ?? DEFAULT_STATUSLINE_FIELDS
+        );
+        return;
+      }
+      const normalized = normalizeStatuslineFields(draft.fields);
+      if (
+        draft.version !== STATUSLINE_CONFIG_VERSION ||
+        !Array.isArray(draft.fields) ||
+        !sameFields(normalized, draft.fields)
+      ) {
+        draft.version = STATUSLINE_CONFIG_VERSION;
+        draft.fields = normalized;
+      }
+    });
+    return true;
+  } catch (error) {
+    context.ui.toast.show({
+      variant: "error",
+      message: `Failed to initialize statusline fields: ${errorMessage(error)}`
+    });
+    return false;
+  }
+}
+
 async function configureStatusline(
   context: Context,
   persist: PersistFields,
@@ -61,7 +96,7 @@ async function configureStatusline(
   input: string | undefined
 ): Promise<void> {
   const raw = input?.trim();
-  if (!raw) {
+  if (!raw || !raw.split(/[\s,]+/g).some(Boolean)) {
     await runStatuslineEditor({
       fields,
       persist,
@@ -97,11 +132,10 @@ async function configureStatusline(
 export default Plugin.define({
   id: "opencode-statusline",
   setup(context) {
-    const initialFields = loadLegacyStatuslineFields() ?? DEFAULT_STATUSLINE_FIELDS;
     const [settings, update] = context.storage.store<Settings>("settings", {
       initial: {
-        version: STATUSLINE_CONFIG_VERSION,
-        fields: [...initialFields]
+        version: 0,
+        fields: [...DEFAULT_STATUSLINE_FIELDS]
       }
     });
     const fields: FieldsAccessor = () => normalizeStatuslineFields(settings.fields);
@@ -109,11 +143,12 @@ export default Plugin.define({
       saveFields(context, update, next)
     );
     if (
+      settings.version === 0 ||
       settings.version !== STATUSLINE_CONFIG_VERSION ||
       !Array.isArray(settings.fields) ||
       !sameFields(fields(), settings.fields)
     ) {
-      void persist(fields());
+      void initializeSettings(context, update);
     }
 
     context.ui.slot({

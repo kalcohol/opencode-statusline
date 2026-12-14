@@ -50,6 +50,48 @@ describe("statusline editor", () => {
     expect(save.mock.calls.map(([fields]) => fields)).toEqual([["repo"], ["branch"]]);
   });
 
+  it("continues saving after a failed save", async () => {
+    const save = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("write failed"))
+      .mockResolvedValueOnce(undefined);
+    const queue = createFieldSaveQueue(save);
+
+    await expect(queue(["repo"])).rejects.toThrow("write failed");
+    await expect(queue(["branch"])).resolves.toBeUndefined();
+    expect(save).toHaveBeenCalledTimes(2);
+  });
+
+  it("waits for a clear save before returning", async () => {
+    let release: (() => void) | undefined;
+    const persist = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        })
+    );
+    const select = vi.fn(async (options: { actions?: Array<{ onTrigger: () => void }> }) => {
+      options.actions?.[0]?.onTrigger();
+      return undefined;
+    });
+    let finished = false;
+    const running = runStatuslineEditor({
+      fields: () => ["repo"],
+      persist,
+      select,
+      clearDialog: vi.fn()
+    }).then(() => {
+      finished = true;
+    });
+
+    await Promise.resolve();
+    expect(persist).toHaveBeenCalledWith([]);
+    expect(finished).toBe(false);
+    release?.();
+    await running;
+    expect(finished).toBe(true);
+  });
+
   it("toggles fields, reopens the selector, and clears through the dialog action", async () => {
     const persist = vi.fn(async () => undefined);
     const clearDialog = vi.fn();

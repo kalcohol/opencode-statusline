@@ -5,7 +5,13 @@ import type {
   SessionMessageInfo,
   TokenUsageInfo
 } from "@opencode/client";
-import { basename, formatPercent, formatTokenAmount, toFiniteNumber } from "./format.js";
+import {
+  basename,
+  formatPercent,
+  formatTokenAmount,
+  toFiniteNumber,
+  truncateText
+} from "./format.js";
 import { findUsageWindow, type UsageBalance, type UsageReport } from "./providers.js";
 import type { StatuslineFieldID } from "./statusline-config.js";
 
@@ -162,6 +168,13 @@ export function contextUsage(
   return { used, limit: modelInfo?.limit.context };
 }
 
+function stepStartMs(step: SessionMessageAssistant): number {
+  const firstToken = (step.time as { firstToken?: unknown }).firstToken;
+  return typeof firstToken === "number" && Number.isFinite(firstToken) && firstToken > step.time.created
+    ? firstToken
+    : step.time.created;
+}
+
 function turnStartIndex(messages: readonly SessionMessageInfo[], end: number): number {
   const legacy = !messages.slice(0, end).some((message) => message.type === "idle");
   let input = -1;
@@ -208,10 +221,11 @@ export function generationMetrics(
       (message): message is SessionMessageAssistant =>
         message.type === "assistant" &&
         message.tokens !== undefined &&
-        message.time.streamed !== undefined
+        message.time.streamed !== undefined &&
+        message.time.streamed > stepStartMs(message)
     );
   if (!steps.length) return undefined;
-  const durations = steps.map((step) => Math.max(0, step.time.streamed! - step.time.created));
+  const durations = steps.map((step) => step.time.streamed! - stepStartMs(step));
   const generatedTokens = steps.reduce(
     (total, step) => total + (step.tokens?.output ?? 0) + (step.tokens?.reasoning ?? 0),
     0
@@ -227,7 +241,11 @@ export function generationMetricsAfter(
 ): GenerationMetrics | undefined {
   const index = messages.findIndex((message) => message.id === afterID);
   if (index === -1) return undefined;
-  return generationMetrics(messages.slice(index + 1));
+  const samples = completedSamples(messages.slice(index + 1));
+  const tokens = samples.reduce((total, sample) => total + sample.tokens, 0);
+  const duration = unionDuration(samples);
+  if (tokens <= 0 || duration <= 0) return undefined;
+  return { tokensPerSecond: tokens / (duration / 1000) };
 }
 
 function currentTurnSamples(
@@ -237,46 +255,118 @@ function currentTurnSamples(
   const boundaryIndex = boundary ? messages.findIndex((message) => message.id === boundary) : -1;
   if (boundary && boundaryIndex === -1) return undefined;
   const limit = boundaryIndex === -1 ? messages.length : boundaryIndex;
-  const lastCompletedIndex = messages.findLastIndex(
-    (message, index) =>
-      index < limit &&
-      message.type === "assistant" &&
-      message.tokens !== undefined &&
-      message.time.streamed !== undefined
+  const lastAssistantIndex = messages.findLastIndex(
+    (message, index) => index < limit && message.type === "assistant"
   );
-  if (lastCompletedIndex === -1) return undefined;
+  if (lastAssistantIndex === -1) return undefined;
   const lastInputIndex = messages.findLastIndex(
     (message, index) =>
       index < limit && (message.type === "user" || message.type === "synthetic")
   );
-  if (lastInputIndex > lastCompletedIndex) return undefined;
+  if (lastInputIndex > lastAssistantIndex) return undefined;
   const compactionIndex = messages.findLastIndex(
     (message, index) =>
       index < limit && message.type === "compaction" && message.status === "completed"
   );
-  if (compactionIndex > lastCompletedIndex) return undefined;
-  const end = lastCompletedIndex + 1;
+  if (compactionIndex > lastAssistantIndex) return undefined;
+  const end = lastAssistantIndex + 1;
   const start = turnStartIndex(messages, end);
-  const steps = messages
-    .slice(start + 1, end)
-    .filter(
-      (message): message is SessionMessageAssistant =>
-        message.type === "assistant" &&
-        message.tokens !== undefined &&
-        message.time.streamed !== undefined
-    );
-  if (!steps.length) return undefined;
-
+  const turnMessages = messages.slice(start + 1, end);
+  const assistants = turnMessages.filter(
+    (message): message is SessionMessageAssistant => message.type === "assistant"
+  );
+  const steps = assistants.filter(
+    (step) =>
+      step.tokens !== undefined &&
+      step.time.streamed !== undefined &&
+      step.time.streamed > stepStartMs(step)
+  );
   const samples: GenerationSample[] = steps.map((step) => ({
-    start: step.time.created,
+    start: stepStartMs(step),
     end: step.time.streamed!,
     tokens: step.tokens!.output + step.tokens!.reasoning
   }));
+  const endMs = Math.max(
+    ...assistants.map((step) => step.time.completed ?? step.time.streamed ?? step.time.created)
+  );
 
   return {
-    startMs: start >= 0 ? messages[start].time.created : Math.min(...samples.map((sample) => sample.start)),
-    endMs: Math.max(...steps.map((step) => step.time.completed ?? step.time.streamed ?? step.time.created)),
+    startMs: start >= 0
+      ? messages[start].time.created
+      : Math.min(...assistants.map((step) => step.time.created)),
+    endMs,
     samples
+  };
+}
+
+function sampleForMessage(message: SessionMessageInfo): GenerationSample | undefined {
+  if (
+    message.type !== "assistant" ||
+    message.tokens === undefined ||
+    message.time.streamed === undefined
+  ) {
+    return undefined;
+  }
+  const start = stepStartMs(message);
+  if (message.time.streamed <= start) return undefined;
+  return {
+    start,
+    end: message.time.streamed,
+    tokens: message.tokens.output + message.tokens.reasoning
+  };
+}
+
+function completedSamples(
+  messages: readonly SessionMessageInfo[],
+  boundary?: string
+): GenerationSample[] {
+  const boundaryIndex = boundary ? messages.findIndex((message) => message.id === boundary) : -1;
+  if (boundary && boundaryIndex === -1) return [];
+  const limit = boundaryIndex === -1 ? messages.length : boundaryIndex;
+  const samples: GenerationSample[] = [];
+  for (let index = 0; index < limit; index += 1) {
+    const sample = sampleForMessage(messages[index]);
+    if (sample) samples.push(sample);
+  }
+  return samples;
+}
+
+function firstTurnSamples(
+  messages: readonly SessionMessageInfo[],
+  boundary?: string
+): GenerationSample[] {
+  const boundaryIndex = boundary ? messages.findIndex((message) => message.id === boundary) : -1;
+  if (boundary && boundaryIndex === -1) return [];
+  const limit = boundaryIndex === -1 ? messages.length : boundaryIndex;
+  let started = false;
+  const samples: GenerationSample[] = [];
+  for (let index = 0; index < limit; index += 1) {
+    const message = messages[index];
+    if (!started) {
+      if (message.type === "user" || message.type === "synthetic") started = true;
+      continue;
+    }
+    if (message.type === "idle") return samples;
+    const sample = sampleForMessage(message);
+    if (sample) samples.push(sample);
+  }
+  return started ? samples : completedSamples(messages, boundary);
+}
+
+function clipSample(
+  sample: GenerationSample,
+  start: number,
+  end: number
+): GenerationSample | undefined {
+  if (sample.end <= sample.start) return undefined;
+  const overlapStart = Math.max(sample.start, start);
+  const overlapEnd = Math.min(sample.end, end);
+  if (overlapEnd <= overlapStart) return undefined;
+  const fraction = (overlapEnd - overlapStart) / (sample.end - sample.start);
+  return {
+    start: overlapStart,
+    end: overlapEnd,
+    tokens: sample.tokens * fraction
   };
 }
 
@@ -302,7 +392,12 @@ function unionDuration(samples: readonly GenerationSample[]): number {
 export function familyGenerationMetrics(input: {
   parentMessages: readonly SessionMessageInfo[];
   parentBoundary?: string;
-  children: ReadonlyArray<{ messages: readonly SessionMessageInfo[]; boundary?: string }>;
+  children: ReadonlyArray<{
+    messages: readonly SessionMessageInfo[];
+    boundary?: string;
+    /** Session creation time, used to keep background subagents spawned in the current turn. */
+    createdAt?: number;
+  }>;
   parentRunning?: boolean;
   now?: number;
 }): GenerationMetrics | undefined {
@@ -310,21 +405,31 @@ export function familyGenerationMetrics(input: {
   if (!parent) return undefined;
   const now = input.now ?? Date.now();
   const windowEnd = input.parentRunning ? now : parent.endMs;
-  const samples = [...parent.samples];
+  const agentSpeeds: number[] = [];
+  const addAgent = (samples: readonly GenerationSample[]) => {
+    const tokens = samples.reduce((total, sample) => total + sample.tokens, 0);
+    const duration = unionDuration(samples);
+    if (tokens > 0 && duration > 0) agentSpeeds.push(tokens / (duration / 1000));
+  };
 
+  addAgent(parent.samples);
   for (const child of input.children) {
-    const turn = currentTurnSamples(child.messages, child.boundary);
-    if (!turn) continue;
-    for (const sample of turn.samples) {
-      if (sample.end < parent.startMs || sample.start > windowEnd) continue;
-      samples.push(sample);
+    const inCurrentTurn = child.createdAt !== undefined && child.createdAt >= parent.startMs;
+    if (inCurrentTurn && !input.parentRunning) {
+      addAgent(firstTurnSamples(child.messages, child.boundary));
+      continue;
     }
+    const childSamples: GenerationSample[] = [];
+    for (const sample of completedSamples(child.messages, child.boundary)) {
+      if (sample.end < parent.startMs || (!inCurrentTurn && sample.start > windowEnd)) continue;
+      const clipped = clipSample(sample, parent.startMs, windowEnd);
+      if (clipped) childSamples.push(clipped);
+    }
+    addAgent(childSamples);
   }
 
-  const tokens = samples.reduce((total, sample) => total + sample.tokens, 0);
-  const duration = unionDuration(samples);
-  if (tokens <= 0 || duration <= 0) return undefined;
-  return { tokensPerSecond: tokens / (duration / 1000) };
+  if (!agentSpeeds.length) return undefined;
+  return { tokensPerSecond: agentSpeeds.reduce((total, speed) => total + speed, 0) };
 }
 
 export function buildStatuslineSnapshot(input: {
@@ -400,12 +505,12 @@ function providerBalanceRank(balance: UsageBalance): number {
 }
 
 function displayableBalanceValue(balance: UsageBalance): string | undefined {
-  const value = balance.value.trim();
-  if (!value || !/\d/.test(value)) return undefined;
-  return value.replace(/(\d+\.\d{3,})/g, (match) => {
+  const value = truncateText(balance.value, 80);
+  if (!value || (!/\d/.test(value) && !/^unlimited$/i.test(value))) return undefined;
+  return value.replace(/(\d*\.\d{3,})/g, (match) => {
     const amount = Number(match);
     if (!Number.isFinite(amount)) return match;
-    return amount.toFixed(2).replace(/\.?0+$/, "");
+    return amount.toFixed(2);
   });
 }
 
@@ -428,7 +533,8 @@ export function providerBalanceText(report: UsageReport | undefined): string | u
 
 function sessionCostText(cost: number): string | undefined {
   if (!Number.isFinite(cost) || cost <= 0) return undefined;
-  return `cost $${cost.toFixed(2)}`;
+  const precision = cost >= 0.01 ? 2 : cost >= 0.001 ? 3 : 4;
+  return `cost $${cost.toFixed(precision)}`;
 }
 
 function fieldText(field: StatuslineFieldID, snapshot: StatuslineSnapshot): string | undefined {
@@ -485,7 +591,9 @@ export function renderStatuslineParts(
   const parts: StatuslinePart[] = [];
   for (const field of fields) {
     const text = fieldText(field, snapshot);
-    if (text) parts.push({ field, text });
+    if (!text) continue;
+    const safe = truncateText(text, 200);
+    if (safe) parts.push({ field, text: safe });
   }
   return parts;
 }

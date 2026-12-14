@@ -20,6 +20,10 @@ src/
     statusline.ts          snapshot + pure field rendering
     statusline-view.tsx    prompt.footer.status component
     statusline-config.ts   field definitions, defaults, argument parsing
+    statusline-editor.ts   /statusline selector and save queue
+    statusline-events.ts   event refresh, badge, family sync controller
+    statusline-view-logic.ts  pure subtree and family sync helpers
+    subagent-badge.ts      subagent completion tracker
     legacy-config.ts       one-time import of V1 statusline-plugin.json
     quota.ts               built-in Go usage + provider collector bridge
     quota-dialog.tsx       /quota dialog
@@ -81,6 +85,7 @@ The plugin uses `append: "prompt.footer.status"`, after location and before the 
 | Session family | `context.data.session.family(id)` |
 | Session cost/tokens | `SessionInfo.cost` / `SessionInfo.tokens` |
 | Context tokens | `context.data.session.message.list(id)` + last assistant with usage |
+| Subagent transcript | Host message store first; unfollowed subagents are read directly with `context.client.message.list()` (OpenCode 2.5 native TUI) |
 | Context limit | `context.data.location.model.list(location)` |
 | Branch | `context.data.location.vcs.info(location)?.branch.current` |
 | Git diff stats | `context.client.vcs.status({ location })` |
@@ -124,12 +129,12 @@ Context/cost/subagent/agent status remain available but are not default, to avoi
 `generation_metrics` uses the current session turn's assistant steps:
 
 ```text
-tokensPerSecond = sum(output + reasoning) / sum(streamed - created)
+tokensPerSecond = sum(output + reasoning) / sum(streamed - (firstToken ?? created))
 ```
 
-V2 `streamed` is the provider response body end, not first-token time, so the plugin does not report TTFT.
+V2 `streamed` is the provider response body end. When OpenCode V2 (2.5+) records provide `firstToken`, decode speed starts there to exclude TTFT; older records fall back to `created`. The plugin does not display a TTFT field.
 
-`family_generation` is off by default. It unions the `[created, streamed]` intervals of the current session and its subagents, then computes family throughput as `sum(output + reasoning) / union`; overlapping concurrent subagent time is counted once. The child window extends to the parent turn's `completed` time (or now while running), so subagents running during parent tool settlement are included. The field is omitted when messages are not synced or turn attribution is ambiguous.
+`family_generation` is off by default. It sums generation speeds across the current session and its subagents: each agent first computes its own average as `sum(output + reasoning) / union(firstToken ?? created, streamed)`, then the agent speeds are added. The child window extends to the parent turn's `completed` time (or now while running) and includes every completed subagent turn in that window, so subagents running during parent tool settlement, across multiple turns, or in the background after being created in the current turn are included. Thus `all gen` equals the main agent speed plus every subagent speed for both sequential and concurrent work. The field is omitted when messages are not synced or the current turn boundary is unclear.
 
 ## Commands
 
@@ -185,7 +190,7 @@ OpenCode Go uses built-in `usage.limits` without an extra API key only when `int
 - `scripts/prepare-tui-dist.mjs` recursively transforms `dist/**/*.jsx` with Babel + `babel-preset-solid`.
 - `dist/tui.js` is the V2 TUI entry.
 - Dependencies:
-  - `@opencode/plugin` / `@opencode/client` as dependencies
+  - `@opencode/plugin` / `@opencode/client` as peer + dev dependencies
   - `@opentui/core` / `@opentui/solid` / `solid-js` as peers
 
 ## Limits

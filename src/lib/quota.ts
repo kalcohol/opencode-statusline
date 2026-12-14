@@ -1,8 +1,10 @@
+import { createHash } from "node:crypto";
 import type { CredentialEntry, LocationRef, UsageLimitsInfo } from "@opencode/client";
 import type { Context } from "@opencode/plugin/tui/context";
 import { credentialFingerprint } from "./credentials.js";
 import { toNonEmptyString } from "./format.js";
 import {
+  clearProviderUsageCache,
   collectProviderUsage,
   readCachedProviderUsage,
   type ProviderInfoLike,
@@ -25,12 +27,35 @@ type BuiltinGoResult = {
 
 const BUILTIN_CACHE_TTL_MS = 30_000;
 const BUILTIN_STALE_TTL_MS = 5 * 60_000;
+const HOST_RPC_TIMEOUT_MS = 12_000;
+
+function withTimeout<Value>(promise: Promise<Value>, label: string): Promise<Value> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label} timed out`)), HOST_RPC_TIMEOUT_MS);
+  });
+  return Promise.race([promise, timeout]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
 const builtinCache = new Map<string, { expiresAt: number; staleUntil: number; report: UsageReport }>();
 const builtinInflight = new Map<string, Promise<BuiltinGoResult>>();
+let builtinGeneration = 0;
 
 export function clearQuotaCaches(): void {
+  builtinGeneration += 1;
   builtinCache.clear();
   builtinInflight.clear();
+  clearProviderUsageCache();
+}
+
+function reportForTarget(report: UsageReport, target: QuotaTarget): UsageReport {
+  return {
+    ...report,
+    providerID: target.providerID,
+    providerName: target.providerName ?? report.providerName,
+    modelID: target.modelID
+  };
 }
 
 function isOpenCodeGo(providerID: string): boolean {
@@ -77,12 +102,17 @@ function goReport(input: {
   };
 }
 
+function hashScope(value: string): string {
+  return createHash("sha256").update(value).digest("hex").slice(0, 20);
+}
+
 function builtinCacheKey(target: QuotaTarget, consoleScope: string): string {
   return [
     target.location?.directory ?? "",
+    target.location?.workspaceID ?? "",
     target.providerID.toLowerCase(),
     target.providerInfo?.integrationID ?? "",
-    consoleScope
+    hashScope(consoleScope)
   ].join(":");
 }
 
@@ -95,35 +125,47 @@ async function loadBuiltinGoReport(
   const key = builtinCacheKey(target, consoleScope);
   const cached = builtinCache.get(key);
   if (!options.force && cached && cached.expiresAt > Date.now()) {
-    return { report: cached.report, status: "ok" };
+    return { report: reportForTarget(cached.report, target), status: "ok" };
   }
   const pending = builtinInflight.get(key);
-  if (!options.force && pending) return pending;
+  if (pending) {
+    const result = await pending;
+    return result.report ? { ...result, report: reportForTarget(result.report, target) } : result;
+  }
 
+  const generation = builtinGeneration;
   const promise = (async (): Promise<BuiltinGoResult> => {
     try {
-      const result = await context.client.experimental.usage.limits(
-        target.location ? { location: target.location } : undefined
+      const result = await withTimeout(
+        context.client.experimental.usage.limits(
+          target.location ? { location: target.location } : undefined
+        ),
+        "OpenCode usage limits request"
       );
       const info = result.data;
       if (!info) return { status: "no-data" };
       const report = goReport({ target, info });
       if (!report) return { status: "no-data" };
       const now = Date.now();
-      if (builtinCache.size > 100) {
+      if (generation === builtinGeneration) {
         for (const [cachedKey, entry] of builtinCache) {
           if (entry.staleUntil <= now) builtinCache.delete(cachedKey);
         }
+        while (builtinCache.size >= 100) {
+          const oldest = builtinCache.keys().next().value;
+          if (oldest === undefined) break;
+          builtinCache.delete(oldest);
+        }
+        builtinCache.set(key, {
+          expiresAt: now + BUILTIN_CACHE_TTL_MS,
+          staleUntil: now + BUILTIN_STALE_TTL_MS,
+          report
+        });
       }
-      builtinCache.set(key, {
-        expiresAt: now + BUILTIN_CACHE_TTL_MS,
-        staleUntil: now + BUILTIN_STALE_TTL_MS,
-        report
-      });
       return { report, status: "ok" };
     } catch {
-      if (cached && cached.staleUntil > Date.now()) {
-        return { report: { ...cached.report, stale: true }, status: "error" };
+      if (generation === builtinGeneration && cached && cached.staleUntil > Date.now()) {
+        return { report: { ...reportForTarget(cached.report, target), stale: true }, status: "error" };
       }
       return { status: "error" };
     }
@@ -139,7 +181,7 @@ async function loadBuiltinGoReport(
 
 async function loadCredentials(context: Context): Promise<readonly CredentialEntry[]> {
   try {
-    return await context.client.credential.list();
+    return await withTimeout(context.client.credential.list(), "Credential list request");
   } catch {
     return [];
   }
@@ -190,8 +232,8 @@ export async function loadQuotaReport(
     force: options.force
   };
   const report = await collectProviderUsage(input);
-  if (!report.ok && !options.force) {
-    const stale = readCachedProviderUsage(input, { allowStale: true });
+  if (!report.ok) {
+    const stale = readCachedProviderUsage(input, { allowStale: true, markStale: true });
     if (stale?.ok) return stale;
   }
   if (!report.ok && builtinStatus && report.error?.includes("No usable credential")) {

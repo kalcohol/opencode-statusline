@@ -17,8 +17,15 @@ export function createFieldSaveQueue(
 ): (fields: readonly StatuslineFieldID[]) => Promise<unknown> {
   let queue: Promise<unknown> = Promise.resolve();
   return (fields) => {
-    queue = queue.then(() => save(fields));
-    return queue;
+    const next = queue.then(
+      () => save(fields),
+      () => save(fields)
+    );
+    queue = next.then(
+      () => undefined,
+      () => undefined
+    );
+    return next;
   };
 }
 
@@ -33,6 +40,7 @@ export async function runStatuslineEditor(dependencies: StatuslineEditorDependen
   let draft = [...dependencies.fields()];
   let current: StatuslineFieldID | undefined = draft[0];
   while (true) {
+    let pendingClear: Promise<unknown> | undefined;
     const selected = await dependencies.select({
       title: "Statusline fields",
       placeholder: "Search fields",
@@ -45,15 +53,18 @@ export async function runStatuslineEditor(dependencies: StatuslineEditorDependen
           selection: "none",
           onTrigger: () => {
             draft = [];
-            void dependencies.persist(draft);
+            pendingClear = dependencies.persist(draft).catch(() => undefined);
             dependencies.clearDialog();
           }
         }
       ]
     });
-    if (!selected) return;
+    if (!selected) {
+      await pendingClear;
+      return;
+    }
     current = selected;
     draft = toggleStatuslineField(draft, selected);
-    void dependencies.persist(draft);
+    await dependencies.persist(draft);
   }
 }

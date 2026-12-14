@@ -79,7 +79,7 @@ OpenCode を再起動してください。TUI-only パッケージなので `ope
 | `context_length` | コンテキスト上限 | なし |
 | `context_window` | 使用/上限 | あり |
 | `generation_metrics` | 現在 session の turn 生成速度 `gen 42 tok/s` | なし |
-| `family_generation` | 現在 session + 実行中 subagent の wall-clock union 速度 `all gen 42 tok/s`、デフォルト無効 | なし |
+| `family_generation` | 現在 turn ウィンドウ内の現在 session と全 subagent の生成速度の合計 `all gen 42 tok/s`、デフォルト無効 | なし |
 | `subagent_status` | 実行中 subagent 数；完了後は `sub N done` を短時間表示（速度があれば併記） | 実行中の数のみ |
 | `agent_status` | メイン session の実行状態 | あり（spinner） |
 | `quota_5h` | provider 5h quota 使用率 | Console/Go のみ |
@@ -97,9 +97,9 @@ repo | branch | git_diff_stats | quota_5h | quota_weekly | provider_balance
 
 重複フィールドは選択可能ですが、デフォルトには含めません。
 
-`generation_metrics` は現在 session の V2 step 単位 `streamed - created` を使います。V2 には信頼できる text part の初回 token timestamp がないため、TTFT は表示しません。
+`generation_metrics` は現在 session の step 単位 `streamed - (firstToken ?? created)` を使います。OpenCode V2（2.5+）の `firstToken` がある場合は TTFT を除外し、古い記録は `created` にフォールバックします。TTFT フィールド自体は表示しません。
 
-`family_generation` はデフォルト無効です。現在 session と subagent の `[created, streamed]` 区間を wall-clock union するため、並行 subagent の重複時間を二重計上しません。メッセージや turn 归属が不完全な場合は省略します。
+`family_generation` はデフォルト無効です。現在 turn ウィンドウ内の現在 session と subagent の生成速度を合計します。各 agent は `sum(output + reasoning) / union(firstToken ?? created, streamed)` で自身の平均速度を計算し、その速度を加算するため、`all gen` はメイン agent の `gen` に各 subagent の速度を足した値になり、逐次でも並行でも合計として表示されます。現在 turn 内の完了済み subagent turn と、現在 turn で作成された background subagent も含まれます。メッセージ未同期や現在 turn の境界が不明な場合は省略します。
 
 ## Providers
 
@@ -127,7 +127,7 @@ repo | branch | git_diff_stats | quota_5h | quota_weekly | provider_balance
 
 ## 設定保存
 
-フィールド選択は `context.storage.store` に保存され、plugin id ごとに名前空間化されます。V2 設定がまだない初回起動時のみ、旧版 `statusline-plugin.json`（`OPENCODE_STATUSLINE_CONFIG`、`XDG_DATA_HOME`、または data ディレクトリ）のフィールド選択を一度だけ取り込みます。以降は V2 store のみを読みます。`OPENCODE_STATUSLINE_STATE_DIR` は不要です。
+フィールド選択は `context.storage.store` に保存され、plugin id ごとに名前空間化されます。V2 設定がまだない初回起動時のみ、旧版 `statusline-plugin.json`（`OPENCODE_STATUSLINE_CONFIG`、`OPENCODE_STATUSLINE_DATA_DIR`、`XDG_DATA_HOME`、またはデフォルトの data ディレクトリ）のフィールド選択を一度だけ取り込みます。以降は V2 store のみを読みます。`OPENCODE_STATUSLINE_STATE_DIR` は不要です。
 
 ## 開発
 

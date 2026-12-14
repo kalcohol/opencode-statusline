@@ -29,7 +29,7 @@ function setup(messages: Map<string, SessionMessageInfo[]>) {
   const clearQuotaCaches = vi.fn();
   const resetQuota = vi.fn();
   const syncMessages = vi.fn(async (sessionID: string) => {
-    if (!messages.has(sessionID)) messages.set(sessionID, []);
+    if (!messages.has(sessionID)) messages.set(sessionID, [user("synced", 0)]);
   });
   const events = new StatuslineEvents({
     currentSessionID: () => "root",
@@ -64,6 +64,157 @@ describe("statusline event wiring", () => {
 
     events.success("child");
     expect(badge.at(-1)).toEqual({ count: 1, speed: 100 });
+  });
+
+  it("updates badge speed when a direct message sync finds a newer result", async () => {
+    const messages = new Map<string, SessionMessageInfo[]>();
+    const child = [user("boundary", 0)];
+    messages.set("child", child);
+    const badge: Array<{ count: number; speed?: number }> = [];
+    const syncMessages = vi.fn(async () => {
+      const step = assistant("new-assistant", 10, 1_010, 100);
+      if (step.type === "assistant" && step.tokens) step.tokens.output = 200;
+      child.push(user("new-user", 10), step);
+    });
+    const events = new StatuslineEvents({
+      currentSessionID: () => "root",
+      subtree: () => [{ id: "root" }, { id: "child" }],
+      messages: (sessionID) => messages.get(sessionID) ?? [],
+      syncMessages,
+      clearQuotaCaches: vi.fn(),
+      resetQuota: vi.fn(),
+      refresh: vi.fn(),
+      setBadge: (state) => badge.push(state)
+    });
+
+    events.start("child");
+    events.success("child");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(badge.at(-1)).toEqual({ count: 1, speed: 200 });
+  });
+
+  it("falls back to the current turn speed when the start boundary is unknown", () => {
+    const messages = new Map<string, SessionMessageInfo[]>();
+    const { events, badge } = setup(messages);
+
+    events.start("child");
+    messages.set("child", [
+      user("user", 0),
+      assistant("assistant", 10, 1_010, 100)
+    ]);
+    events.success("child");
+
+    expect(badge.at(-1)).toEqual({ count: 1, speed: 100 });
+  });
+
+  it("does not let another child starting cancel a pending completion speed", async () => {
+    const messages = new Map<string, SessionMessageInfo[]>();
+    messages.set("child-a", [user("boundary-a", 0)]);
+    messages.set("child-b", [user("boundary-b", 0)]);
+    let resolveSync: (() => void) | undefined;
+    const syncMessages = vi.fn((sessionID: string) => {
+      if (sessionID !== "child-a") return Promise.resolve();
+      return new Promise<void>((resolve) => {
+        resolveSync = resolve;
+      });
+    });
+    const badge: Array<{ count: number; speed?: number }> = [];
+    const events = new StatuslineEvents({
+      currentSessionID: () => "root",
+      subtree: () => [{ id: "root" }, { id: "child-a" }, { id: "child-b" }],
+      messages: (sessionID) => messages.get(sessionID) ?? [],
+      syncMessages,
+      clearQuotaCaches: vi.fn(),
+      resetQuota: vi.fn(),
+      refresh: vi.fn(),
+      setBadge: (state) => badge.push(state)
+    });
+
+    events.start("child-a");
+    events.success("child-a");
+    events.start("child-b");
+    messages.get("child-a")!.push(
+      user("new-user", 10),
+      assistant("new-assistant", 10, 1_010, 100)
+    );
+    resolveSync?.();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(badge.at(-1)).toEqual({ count: 1, speed: 100 });
+  });
+
+  it("keeps the newest completion speed when an older sibling sync resolves later", async () => {
+    const messages = new Map<string, SessionMessageInfo[]>();
+    messages.set("child-a", [user("boundary-a", 0)]);
+    messages.set("child-b", [user("boundary-b", 0)]);
+    let resolveA: (() => void) | undefined;
+    const badge: Array<{ count: number; speed?: number }> = [];
+    const events = new StatuslineEvents({
+      currentSessionID: () => "root",
+      subtree: () => [{ id: "root" }, { id: "child-a" }, { id: "child-b" }],
+      messages: (sessionID) => messages.get(sessionID) ?? [],
+      syncMessages: (sessionID) => {
+        if (sessionID !== "child-a") return Promise.resolve();
+        return new Promise<void>((resolve) => {
+          resolveA = resolve;
+        });
+      },
+      clearQuotaCaches: vi.fn(),
+      resetQuota: vi.fn(),
+      refresh: vi.fn(),
+      setBadge: (state) => badge.push(state)
+    });
+
+    events.start("child-a");
+    events.success("child-a");
+    events.start("child-b");
+    messages.get("child-b")!.push(
+      user("new-user-b", 10),
+      assistant("new-assistant-b", 10, 1_010, 150)
+    );
+    events.success("child-b");
+    messages.get("child-a")!.push(
+      user("new-user-a", 10),
+      assistant("new-assistant-a", 10, 1_010, 100)
+    );
+    resolveA?.();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(badge.at(-1)).toEqual({ count: 2, speed: 150 });
+  });
+
+  it("ignores a late completion speed after the badge expires", async () => {
+    vi.useFakeTimers();
+    const messages = new Map<string, SessionMessageInfo[]>();
+    messages.set("child", []);
+    let resolveSync: (() => void) | undefined;
+    const badge: Array<{ count: number; speed?: number }> = [];
+    const events = new StatuslineEvents({
+      currentSessionID: () => "root",
+      subtree: () => [{ id: "root" }, { id: "child" }],
+      messages: (sessionID) => messages.get(sessionID) ?? [],
+      syncMessages: () =>
+        new Promise<void>((resolve) => {
+          resolveSync = resolve;
+        }),
+      clearQuotaCaches: vi.fn(),
+      resetQuota: vi.fn(),
+      refresh: vi.fn(),
+      setBadge: (state) => badge.push(state)
+    });
+
+    events.start("child");
+    events.success("child");
+    vi.advanceTimersByTime(8_000);
+    expect(badge.at(-1)).toEqual({ count: 0 });
+
+    messages.set("child", [user("user", 0), assistant("assistant", 10, 1_010, 100)]);
+    resolveSync?.();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(badge.at(-1)).toEqual({ count: 0 });
   });
 
   it("refreshes on main-session completion without creating a badge", () => {
@@ -101,7 +252,7 @@ describe("statusline event wiring", () => {
     expect(badge).toEqual([]);
   });
 
-  it("syncs empty descendant sessions once for family generation", () => {
+  it("syncs each descendant once for family generation", () => {
     const messages = new Map<string, SessionMessageInfo[]>();
     messages.set("loaded", [user("loaded-user", 0)]);
     const { events, syncMessages } = setup(messages);
@@ -109,8 +260,61 @@ describe("statusline event wiring", () => {
     events.syncFamily([{ id: "root" }, { id: "child" }, { id: "loaded" }]);
     events.syncFamily([{ id: "root" }, { id: "child" }, { id: "loaded" }]);
 
-    expect(syncMessages).toHaveBeenCalledTimes(1);
+    expect(syncMessages).toHaveBeenCalledTimes(2);
     expect(syncMessages).toHaveBeenCalledWith("child");
+    expect(syncMessages).toHaveBeenCalledWith("loaded");
+  });
+
+  it("retries a failed descendant message sync on a later family sync", async () => {
+    const messages = new Map<string, SessionMessageInfo[]>();
+    messages.set("child", [user("child-user", 0)]);
+    const syncMessages = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("network down"))
+      .mockResolvedValue(undefined);
+    const events = new StatuslineEvents({
+      currentSessionID: () => "root",
+      subtree: () => [{ id: "root" }, { id: "child" }],
+      messages: (sessionID) => messages.get(sessionID) ?? [],
+      syncMessages,
+      clearQuotaCaches: vi.fn(),
+      resetQuota: vi.fn(),
+      refresh: vi.fn(),
+      setBadge: vi.fn()
+    });
+
+    events.syncFamily([{ id: "root" }, { id: "child" }]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    events.syncFamily([{ id: "root" }, { id: "child" }]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(syncMessages).toHaveBeenCalledTimes(2);
+  });
+
+  it("schedules a refresh retry after a family message sync failure", async () => {
+    vi.useFakeTimers();
+    const messages = new Map<string, SessionMessageInfo[]>();
+    const refresh = vi.fn();
+    const events = new StatuslineEvents({
+      currentSessionID: () => "root",
+      subtree: () => [{ id: "root" }, { id: "child" }],
+      messages: (sessionID) => messages.get(sessionID) ?? [],
+      syncMessages: vi.fn().mockRejectedValue(new Error("network down")),
+      clearQuotaCaches: vi.fn(),
+      resetQuota: vi.fn(),
+      refresh,
+      setBadge: vi.fn()
+    });
+
+    events.syncFamily([{ id: "root" }, { id: "child" }]);
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(refresh).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(5_000);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    events.resetSession();
   });
 
   it("clears quota caches and resets quota state on credential changes", () => {
@@ -130,6 +334,7 @@ describe("statusline event wiring", () => {
 
     events.start("child");
     events.success("child");
+    syncMessages.mockClear();
     events.syncFamily([{ id: "root" }, { id: "child" }]);
     events.resetSession();
     events.syncFamily([{ id: "root" }, { id: "child" }]);

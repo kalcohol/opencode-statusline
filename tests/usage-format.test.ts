@@ -21,6 +21,18 @@ describe("usage report formatting", () => {
     expect(text).toContain("Cache: stale (last successful read)");
   });
 
+  it("keeps provider text on a single line", () => {
+    const text = formatUsageReport({
+      ...report,
+      providerName: "Provider\nCache: stale",
+      items: [{ label: "Note", value: "line1\nline2" }]
+    });
+
+    expect(text.split("\n").filter((line) => line.startsWith("Cache: stale"))).toHaveLength(1);
+    expect(text).toContain("Provider: Provider Cache: stale (openrouter)");
+    expect(text).toContain("Note: line1 line2");
+  });
+
   it("caps quota count decimals", () => {
     const text = formatUsageReport({
       ...report,

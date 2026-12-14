@@ -6,6 +6,7 @@ import {
   fetchJsonWithTimeout,
   findUsageWindow
 } from "../src/lib/providers.js";
+import { resetAtFromSeconds, windowFromUsage } from "../src/lib/providers/shared.js";
 
 const savedEnv = { ...process.env };
 
@@ -65,6 +66,40 @@ describe("provider collection", () => {
     await expect(fetchJsonWithTimeout("https://example.test/stalled", {}, 20)).rejects.toThrow(
       "Request timed out after 20ms"
     );
+  });
+
+  it("normalizes invalid usage counts and inconsistent percentages", () => {
+    expect(
+      windowFromUsage({
+        key: "other",
+        label: "Quota",
+        used: -5,
+        total: -10,
+        usedPercent: 120,
+        remainingPercent: 50
+      })
+    ).toMatchObject({
+      used: undefined,
+      total: undefined,
+      usedPercent: 100,
+      remainingPercent: 0
+    });
+    expect(resetAtFromSeconds(1e308)).toBeUndefined();
+  });
+
+  it("redacts secrets from bounded HTTP error bodies", async () => {
+    process.env.OPENROUTER_API_KEY = "secret-key";
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(`token secret-key ${"x".repeat(2_000)}`, { status: 500 })
+    );
+
+    const report = await collectProviderUsage({ providerID: "openrouter", force: true });
+
+    expect(report.ok).toBe(false);
+    expect(report.error).toContain("HTTP 500");
+    expect(report.error).toContain("[redacted]");
+    expect(report.error).not.toContain("secret-key");
+    expect(report.error!.length).toBeLessThan(240);
   });
 
   it("shares account-level cache across models and isolates changed credentials", async () => {
@@ -245,6 +280,86 @@ describe("provider collection", () => {
     expect(first.ok).toBe(true);
     expect(second.ok).toBe(true);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects OpenRouter error payloads and empty success payloads", async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(jsonResponse({ error: { message: "bad key" } }))
+      .mockResolvedValueOnce(jsonResponse({ data: {} }));
+    const credentials = [keyCredential("openrouter", "or-key")];
+
+    const error = await collectProviderUsage({ providerID: "openrouter", credentials, force: true });
+    const empty = await collectProviderUsage({ providerID: "openrouter", credentials, force: true });
+
+    expect(error.ok).toBe(false);
+    expect(error.error).toContain("bad key");
+    expect(empty.ok).toBe(false);
+    expect(empty.error).toContain("No usage data");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("clamps negative MiniMax remaining counts and skips reset-only windows", async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        jsonResponse({
+          base_resp: { status_code: 0 },
+          model_remains: [
+            {
+              model_name: "MiniMax-M*",
+              current_interval_usage_count: -10,
+              current_interval_total_count: 100
+            }
+          ]
+        })
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          base_resp: { status_code: 0 },
+          model_remains: [
+            {
+              model_name: "MiniMax-M*",
+              remains_time: 0,
+              weekly_remains_time: 0
+            }
+          ]
+        })
+      );
+    const credentials = [keyCredential("minimax", "mm-key")];
+
+    const negative = await collectProviderUsage({ providerID: "minimax", credentials, force: true });
+    const resetOnly = await collectProviderUsage({ providerID: "minimax", credentials, force: true });
+
+    expect(findUsageWindow(negative, "fiveHour")).toMatchObject({
+      used: 100,
+      total: 100,
+      usedPercent: 100
+    });
+    expect(resetOnly.ok).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("classifies Kimi limit rows by name and does not treat 15h as 5h", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      jsonResponse({
+        limits: [
+          { name: "Weekly limit", detail: { limit: 100, used: 20 } },
+          { name: "15h limit", detail: { limit: 100, used: 10 } }
+        ]
+      })
+    );
+
+    const report = await collectProviderUsage({
+      providerID: "kimi",
+      credentials: [keyCredential("kimi", "kimi-key")],
+      force: true
+    });
+
+    expect(report.ok).toBe(true);
+    expect(findUsageWindow(report, "weekly")).toMatchObject({ usedPercent: 20 });
+    expect(findUsageWindow(report, "fiveHour")).toBeUndefined();
+    expect(report.windows.find((window) => window.label === "15h limit")?.key).toBe("other");
   });
 
   it("shows OpenAI Codex credits as points with an estimated dollar value", async () => {

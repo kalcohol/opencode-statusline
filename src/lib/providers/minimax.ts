@@ -66,33 +66,41 @@ async function collectMiniMax(input: AdapterInput, china: boolean): Promise<Usag
     if (modelName) report.items.push({ label: "Quota model", value: modelName });
     const intervalTotal = toFiniteNumber(selected.current_interval_total_count);
     const intervalRaw = toFiniteNumber(selected.current_interval_usage_count);
+    const intervalCount =
+      intervalTotal !== undefined && intervalTotal >= 0 && intervalRaw !== undefined
+        ? Math.max(0, Math.min(intervalTotal, intervalRaw))
+        : undefined;
     const intervalUsed =
       intervalRaw === undefined
         ? undefined
         : intervalTotal !== undefined
-          ? china
-            ? Math.max(0, Math.min(intervalTotal, intervalRaw))
-            : Math.max(0, intervalTotal - Math.min(intervalTotal, intervalRaw))
+          ? intervalTotal >= 0
+            ? china
+              ? intervalCount
+              : Math.max(0, intervalTotal - (intervalCount ?? 0))
+            : undefined
           : china
-            ? intervalRaw
+            ? Math.max(0, intervalRaw)
             : undefined;
     const weeklyTotal = toFiniteNumber(selected.current_weekly_total_count);
     const weeklyRaw = toFiniteNumber(selected.current_weekly_usage_count);
+    const weeklyCount =
+      weeklyTotal !== undefined && weeklyTotal >= 0 && weeklyRaw !== undefined
+        ? Math.max(0, Math.min(weeklyTotal, weeklyRaw))
+        : undefined;
     const weeklyUsed =
       weeklyRaw === undefined
         ? undefined
         : weeklyTotal !== undefined
-          ? china
-            ? Math.max(0, Math.min(weeklyTotal, weeklyRaw))
-            : Math.max(0, weeklyTotal - Math.min(weeklyTotal, weeklyRaw))
+          ? weeklyTotal >= 0
+            ? china
+              ? weeklyCount
+              : Math.max(0, weeklyTotal - (weeklyCount ?? 0))
+            : undefined
           : china
-            ? weeklyRaw
+            ? Math.max(0, weeklyRaw)
             : undefined;
-    if (
-      intervalTotal !== undefined ||
-      intervalRaw !== undefined ||
-      toFiniteNumber(selected.remains_time) !== undefined
-    ) {
+    if (intervalTotal !== undefined || intervalRaw !== undefined) {
       report.windows.push(windowFromUsage({
         key: "fiveHour",
         label: "5h quota",
@@ -101,11 +109,7 @@ async function collectMiniMax(input: AdapterInput, china: boolean): Promise<Usag
         resetAfterMs: selected.remains_time
       }));
     }
-    if (
-      weeklyTotal !== undefined ||
-      weeklyRaw !== undefined ||
-      toFiniteNumber(selected.weekly_remains_time) !== undefined
-    ) {
+    if (weeklyTotal !== undefined || weeklyRaw !== undefined) {
       report.windows.push(windowFromUsage({
         key: "weekly",
         label: "Weekly quota",

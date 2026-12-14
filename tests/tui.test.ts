@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import plugin from "../dist/tui.js";
 import { DEFAULT_STATUSLINE_FIELDS } from "../src/lib/statusline-config.js";
@@ -7,19 +10,22 @@ type StoredSettings = {
   fields?: string[];
 };
 
-function mockContext(initial: StoredSettings) {
+function mockContext(initial?: StoredSettings) {
   let state = initial;
   const claims: Array<Record<string, unknown>> = [];
   const layers: Array<{ commands?: Array<Record<string, any>> }> = [];
   const toast = vi.fn();
   const update = vi.fn(async (mutation: (draft: StoredSettings) => void) => {
-    const draft = { ...state };
+    const draft = { ...state! };
     mutation(draft);
     state = draft;
   });
   const context = {
     storage: {
-      store: vi.fn(() => [state, update])
+      store: vi.fn((_key: string, options: { initial: StoredSettings }) => {
+        if (!state) state = options.initial;
+        return [state, update];
+      })
     },
     ui: {
       slot: vi.fn((claim: Record<string, unknown>) => {
@@ -46,7 +52,17 @@ function mockContext(initial: StoredSettings) {
     theme: {},
     options: {}
   };
-  return { context, claims, layers, state: () => state, toast };
+  return {
+    context,
+    claims,
+    layers,
+    state: () => state!,
+    setState: (next: StoredSettings) => {
+      state = next;
+    },
+    update,
+    toast
+  };
 }
 
 describe("V2 TUI setup", () => {
@@ -97,5 +113,101 @@ describe("V2 TUI setup", () => {
       version: 2,
       fields: ["branch"]
     });
+  });
+
+  it("imports legacy fields on first launch and persists them once", async () => {
+    const previous = process.env.OPENCODE_STATUSLINE_CONFIG;
+    const root = mkdtempSync(path.join(tmpdir(), "statusline-tui-legacy-"));
+    const file = path.join(root, "statusline-plugin.json");
+    writeFileSync(file, JSON.stringify({ version: 1, fields: ["repo", "ttft"] }));
+    process.env.OPENCODE_STATUSLINE_CONFIG = file;
+    try {
+      const { context, state, update } = mockContext();
+
+      await plugin.setup(context as never);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(context.storage.store).toHaveBeenCalledWith("settings", {
+        initial: {
+          version: 0,
+          fields: [...DEFAULT_STATUSLINE_FIELDS]
+        }
+      });
+      expect(state()).toMatchObject({
+        version: 2,
+        fields: ["repo", "generation_metrics"]
+      });
+      expect(update).toHaveBeenCalledTimes(1);
+    } finally {
+      if (previous === undefined) delete process.env.OPENCODE_STATUSLINE_CONFIG;
+      else process.env.OPENCODE_STATUSLINE_CONFIG = previous;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("does not rewrite existing V2 settings when legacy state is still present", async () => {
+    const previous = process.env.OPENCODE_STATUSLINE_CONFIG;
+    const root = mkdtempSync(path.join(tmpdir(), "statusline-tui-legacy-"));
+    const file = path.join(root, "statusline-plugin.json");
+    writeFileSync(file, JSON.stringify({ version: 1, fields: ["repo", "ttft"] }));
+    process.env.OPENCODE_STATUSLINE_CONFIG = file;
+    try {
+      const { context, state, update } = mockContext({
+        version: 2,
+        fields: ["branch"]
+      });
+
+      await plugin.setup(context as never);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(state()).toEqual({ version: 2, fields: ["branch"] });
+      expect(update).not.toHaveBeenCalled();
+    } finally {
+      if (previous === undefined) delete process.env.OPENCODE_STATUSLINE_CONFIG;
+      else process.env.OPENCODE_STATUSLINE_CONFIG = previous;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves persisted native settings when the initial store hydrates asynchronously", async () => {
+    const { context, state, setState } = mockContext();
+    const persisted: StoredSettings = { version: 2, fields: ["branch"] };
+    const write = vi.fn(async (mutation: (draft: StoredSettings) => void) => {
+      const draft = { ...persisted };
+      mutation(draft);
+      Object.assign(persisted, draft);
+      if (state()) Object.assign(state()!, draft);
+    });
+    context.storage.store.mockImplementation((_key: string, options: { initial: StoredSettings }) => {
+      if (!state()) setState(options.initial);
+      return [state, write];
+    });
+
+    await plugin.setup(context as never);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(persisted).toEqual({ version: 2, fields: ["branch"] });
+    expect(state().fields).toEqual(["branch"]);
+  });
+
+  it("persists default settings once on a fresh launch without legacy state", async () => {
+    const previous = process.env.OPENCODE_STATUSLINE_CONFIG;
+    process.env.OPENCODE_STATUSLINE_CONFIG = path.join(tmpdir(), "missing-statusline-legacy.json");
+    try {
+      const { context, state, update } = mockContext();
+
+      await plugin.setup(context as never);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(state()).toMatchObject({
+        version: 2,
+        fields: [...DEFAULT_STATUSLINE_FIELDS]
+      });
+      expect(update).toHaveBeenCalledTimes(1);
+    } finally {
+      if (previous === undefined) delete process.env.OPENCODE_STATUSLINE_CONFIG;
+      else process.env.OPENCODE_STATUSLINE_CONFIG = previous;
+    }
   });
 });

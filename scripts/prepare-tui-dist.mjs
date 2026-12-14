@@ -20,6 +20,9 @@ async function walk(directory) {
 }
 
 const files = (await walk(dist)).filter((file) => file.endsWith(".jsx"));
+if (!files.length) {
+  throw new Error(`No JSX sources found under ${dist}; tsc did not emit the TUI sources`);
+}
 for (const sourcePath of files) {
   const source = await fs.readFile(sourcePath, "utf8");
   const transformed = await babel.transformAsync(source, {
@@ -41,4 +44,19 @@ for (const sourcePath of files) {
   await fs.rm(sourcePath, { force: true });
   await fs.rm(`${sourcePath}.map`, { force: true });
   await fs.rm(`${outputPath}.map`, { force: true });
+}
+
+const remaining = await walk(dist);
+if (remaining.some((file) => file.endsWith(".jsx"))) {
+  throw new Error(`Uncompiled JSX remains under ${dist}`);
+}
+for (const file of remaining.filter((entry) => entry.endsWith(".map"))) {
+  await fs.rm(file, { force: true });
+}
+for (const required of ["tui.js", "tui.d.ts"]) {
+  try {
+    await fs.access(path.join(dist, required));
+  } catch {
+    throw new Error(`Missing expected build artifact: ${required}`);
+  }
 }

@@ -20,7 +20,7 @@ function kimiReset(value: Record<string, unknown>): { resetAtMs?: number; resetA
 }
 
 function kimiWindowKey(duration: number | undefined, unit: string, name?: string): UsageWindowKey {
-  if ((duration === 5 && unit.includes("HOUR")) || /5\s*h/i.test(name ?? "")) return "fiveHour";
+  if ((duration === 5 && unit.includes("HOUR")) || /(?:^|\D)5\s*h(?:\D|$)/i.test(name ?? "")) return "fiveHour";
   const minutes =
     duration === undefined
       ? undefined
@@ -72,7 +72,7 @@ async function collectKimi(input: AdapterInput): Promise<UsageReport> {
             ? "weekly"
             : /month/i.test(name ?? "")
               ? "monthly"
-              : /5\s*h/i.test(name ?? "")
+              : /(?:^|\D)5\s*h(?:\D|$)/i.test(name ?? "")
                 ? "fiveHour"
                 : "other";
       const label = key === "fiveHour"
@@ -103,12 +103,24 @@ async function collectKimi(input: AdapterInput): Promise<UsageReport> {
       const duration = toFiniteNumber(windowInfo.duration);
       const unit = String(windowInfo.timeUnit ?? "").toUpperCase();
       const labelText = toNonEmptyString(limit.name);
-      const key = kimiWindowKey(duration, unit, labelText);
+      const detected = kimiWindowKey(duration, unit, labelText);
+      const key =
+        detected !== "other"
+          ? detected
+          : /week/i.test(labelText ?? "")
+            ? "weekly"
+            : /month/i.test(labelText ?? "")
+              ? "monthly"
+              : /(?:^|\D)5\s*h(?:\D|$)/i.test(labelText ?? "")
+                ? "fiveHour"
+                : "other";
       const label = key === "fiveHour"
         ? "5h quota"
         : key === "weekly"
           ? "Weekly quota"
-          : (labelText ?? `Limit ${index + 1}`);
+          : key === "monthly"
+            ? "Monthly quota"
+            : (labelText ?? `Limit ${index + 1}`);
       const total = toFiniteNumber(detail.limit);
       const used = toFiniteNumber(detail.used)
         ?? (total !== undefined && toFiniteNumber(detail.remaining) !== undefined

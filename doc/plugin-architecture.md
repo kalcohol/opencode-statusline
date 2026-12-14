@@ -20,6 +20,10 @@ src/
     statusline.ts          snapshot + pure field rendering
     statusline-view.tsx    prompt.footer.status component
     statusline-config.ts   field definitions, defaults, argument parsing
+    statusline-editor.ts   /statusline selector and save queue
+    statusline-events.ts   event refresh, badge, family sync controller
+    statusline-view-logic.ts  pure subtree and family sync helpers
+    subagent-badge.ts      subagent completion tracker
     legacy-config.ts       one-time import of V1 statusline-plugin.json
     quota.ts               built-in Go usage + provider collector bridge
     quota-dialog.tsx       /quota dialog
@@ -81,6 +85,7 @@ prompt.footer.file
 | session/family | `context.data.session.family(id)` |
 | session cost/tokens | `SessionInfo.cost` / `SessionInfo.tokens` |
 | context tokens | `context.data.session.message.list(id)` + 最后一条带 token 的 assistant |
+| subagent transcript | 优先 host message store；未跟随的 subagent 用 `context.client.message.list()` 直接读取（兼容 OpenCode 2.5 native TUI） |
 | model context limit | `context.data.location.model.list(location)` |
 | branch | `context.data.location.vcs.info(location)?.branch.current` |
 | git diff stats | `context.client.vcs.status({ location })` |
@@ -124,12 +129,12 @@ context/cost/subagent/agent status 等字段仍可选，但默认关闭，避免
 `generation_metrics` 使用当前 session 当前 turn 的 assistant steps：
 
 ```text
-tokensPerSecond = sum(output + reasoning) / sum(streamed - created)
+tokensPerSecond = sum(output + reasoning) / sum(streamed - (firstToken ?? created))
 ```
 
-V2 的 `streamed` 是 provider 响应体结束时间，不是首 token 时间，因此不再显示 TTFT。
+V2 的 `streamed` 是 provider 响应体结束时间；OpenCode V2（2.5+）的 `firstToken` 存在时从首 token 开始计算 decode 速度以排除 TTFT，旧记录回退到 `created`。插件不显示 TTFT 字段。
 
-`family_generation` 默认关闭。它把当前 session 和其 subagent 的 `[created, streamed]` 区间做 wall-clock union，再按 `sum(output + reasoning) / union` 计算 family throughput；并发 subagent 的重叠时间只算一次。subagent 的窗口覆盖 parent 当前 turn 到 `completed`（running 时到 now），因此 parent 工具调用期间运行的 subagent 也会计入。消息未同步或 turn 归属不明确时省略该字段。
+`family_generation` 默认关闭。它计算所有 agent 生成速度的总和：对当前 session 和每个 subagent 分别按 `sum(output + reasoning) / union(firstToken ?? created, streamed)` 计算各自的平均速度，再相加（subagent 在 parent 当前 turn 到 `completed` 的窗口内，running 时到 now；汇总该窗口内所有已完成的 subagent turns，当前 turn 创建的后台 subagent 也计入）。因此 `all gen` = 主 agent 速度 + 各 subagent 速度，串行与并发都按总和显示。消息未同步或当前 turn 边界不明确时省略该字段。
 
 ## 命令
 
@@ -185,7 +190,7 @@ OpenCode Go 使用内置 `usage.limits` 时不需要额外 API key，但只适�
 - `scripts/prepare-tui-dist.mjs` 递归把 `dist/**/*.jsx` 用 Babel + `babel-preset-solid` 转成 `.js`。
 - `dist/tui.js` 是 V2 TUI 入口。
 - 依赖：
-  - `@opencode/plugin` / `@opencode/client` 为 dependency
+  - `@opencode/plugin` / `@opencode/client` 为 peer + dev dependency
   - `@opentui/core` / `@opentui/solid` / `solid-js` 为 peer
 
 ## 已知限制

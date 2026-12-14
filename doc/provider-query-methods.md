@@ -47,7 +47,7 @@ Headers:
 ```text
 Authorization: <token>
 Content-Type: application/json
-User-Agent: OpenCode-Statusline/0.1
+User-Agent: OpenCode-Statusline/0.2
 ```
 
 The token is sent as-is, without a `Bearer ` prefix.
@@ -98,7 +98,7 @@ Headers:
 
 ```text
 Authorization: Bearer <token>
-User-Agent: OpenCode-Statusline/0.1
+User-Agent: OpenCode-Statusline/0.2
 ```
 
 Supported response variants:
@@ -147,7 +147,7 @@ Headers:
 
 ```text
 Authorization: Bearer <token>
-User-Agent: OpenCode-Statusline/0.1
+User-Agent: OpenCode-Statusline/0.2
 ```
 
 Response shape:
@@ -193,7 +193,7 @@ Headers:
 
 ```text
 Cookie: <XIAOMI_MIMO_SESSION_COOKIE>
-User-Agent: OpenCode-Statusline/0.1
+User-Agent: OpenCode-Statusline/0.2
 ```
 
 Response shape:
@@ -239,7 +239,7 @@ Headers:
 
 ```text
 Authorization: Bearer <token>
-User-Agent: OpenCode-Statusline/0.1
+User-Agent: OpenCode-Statusline/0.2
 ```
 
 Response shape:
@@ -272,7 +272,7 @@ Headers:
 
 ```text
 Authorization: Bearer <token>
-User-Agent: OpenCode-Statusline/0.1
+User-Agent: OpenCode-Statusline/0.2
 ```
 
 Response shape:
@@ -321,7 +321,7 @@ data.go = {
 ```text
 GET https://opencode.ai/zen/go/v1/usage
 Authorization: Bearer <token>
-User-Agent: OpenCode-Statusline/0.1
+User-Agent: OpenCode-Statusline/0.2
 ```
 
 该路径只接受 `opencode-go`/`opencodego` integration 的 key 或 `OPENCODE_API_KEY`。Console OAuth/key 不会被发送到这个 endpoint。
@@ -371,7 +371,7 @@ Headers:
 ```text
 Authorization: Bearer <oauth-access-token>
 ChatGPT-Account-Id: <accountId>
-User-Agent: OpenCode-Statusline/0.1
+User-Agent: OpenCode-Statusline/0.2
 ```
 
 The plugin reads `access`, `expires`, and optional `metadata.accountID` from the V2 credential. If `accountID` is absent, it attempts to decode the JWT claim `https://api.openai.com/auth.chatgpt_account_id`. OpenCode Console (`opencode`) OAuth credentials are deliberately excluded.

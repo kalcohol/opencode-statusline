@@ -1,4 +1,4 @@
-import { access, readFile } from "node:fs/promises";
+import { access, readFile, readdir } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 
 const pkg = JSON.parse(
@@ -40,6 +40,11 @@ describe("V2 TUI package boundary", () => {
     expect(pkg.peerDependencies?.["@opentui/core"]).toMatch(/0\.7\.0/);
     expect(pkg.peerDependencies?.["@opentui/solid"]).toMatch(/0\.7\.0/);
     expect(pkg.peerDependencies?.["solid-js"]).toBeTruthy();
+  });
+
+  it("does not ship stale source maps in dist", async () => {
+    const entries = await readdir(new URL("../dist/lib", import.meta.url), { recursive: true });
+    expect(entries.some((entry) => String(entry).endsWith(".map"))).toBe(false);
   });
 
   it("ships a V2 default plugin module without stale JSX output", async () => {

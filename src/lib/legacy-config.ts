@@ -19,8 +19,19 @@ function legacyConfigPaths(): string[] {
   if (process.env.XDG_DATA_HOME) {
     return [path.join(process.env.XDG_DATA_HOME, "opencode", "statusline-plugin.json")];
   }
-  return [path.join(os.homedir(), ".local", "share", "opencode", "statusline-plugin.json")];
+  const home = os.homedir();
+  const paths = [path.join(home, ".local", "share", "opencode", "statusline-plugin.json")];
+  if (process.platform === "darwin") {
+    paths.push(path.join(home, "Library", "Application Support", "opencode", "statusline-plugin.json"));
+  } else if (process.platform === "win32") {
+    const appData = process.env.APPDATA;
+    if (appData) paths.push(path.join(appData, "opencode", "statusline-plugin.json"));
+    paths.push(path.join(home, "AppData", "Roaming", "opencode", "statusline-plugin.json"));
+  }
+  return paths;
 }
+
+const MAX_LEGACY_CONFIG_BYTES = 256 * 1024;
 
 /**
  * One-time bridge for upgrades from the V1 plugin, which kept its selection in
@@ -30,6 +41,8 @@ function legacyConfigPaths(): string[] {
 export function loadLegacyStatuslineFields(): StatuslineFieldID[] | undefined {
   for (const file of legacyConfigPaths()) {
     try {
+      const stat = fs.statSync(file);
+      if (!stat.isFile() || stat.size > MAX_LEGACY_CONFIG_BYTES) continue;
       const parsed: unknown = JSON.parse(fs.readFileSync(file, "utf8"));
       if (!isRecord(parsed) || !Array.isArray(parsed.fields)) continue;
       const fields = parsed.fields

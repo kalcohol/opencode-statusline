@@ -85,27 +85,38 @@ function pad2(value: number): string {
 export function formatLocalDateTime(ms: number): string | undefined {
   if (!Number.isFinite(ms) || ms <= 0) return undefined;
   const date = new Date(ms);
+  if (!Number.isFinite(date.getTime())) return undefined;
   return [
     `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`,
     `${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`
   ].join(" ");
 }
 
-export function formatReset(value: { resetAtMs?: number; resetAfterMs?: number }): string | undefined {
+export function formatReset(
+  value: { resetAtMs?: number; resetAfterMs?: number },
+  options: { generatedAtMs?: number; now?: number } = {}
+): string | undefined {
   const resetAtMs = value.resetAtMs;
   if (resetAtMs && Number.isFinite(resetAtMs) && resetAtMs > 0) {
     return formatLocalDateTime(resetAtMs);
   }
   const resetAfterMs = value.resetAfterMs;
   if (resetAfterMs && Number.isFinite(resetAfterMs) && resetAfterMs > 0) {
-    const duration = formatDurationMs(resetAfterMs);
+    const now = options.now ?? Date.now();
+    const elapsed = options.generatedAtMs === undefined ? 0 : Math.max(0, now - options.generatedAtMs);
+    const remaining = resetAfterMs - elapsed;
+    if (remaining <= 0) return undefined;
+    const duration = formatDurationMs(remaining);
     return duration ? `in ${duration}` : undefined;
   }
   return undefined;
 }
 
 export function sanitizeDisplayText(value: string): string {
-  return value.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "").trimEnd();
+  return value
+    .replace(/\r\n?/g, "\n")
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]/g, "")
+    .trimEnd();
 }
 
 export function truncateText(value: string, max = 160): string {

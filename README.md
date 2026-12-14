@@ -83,7 +83,7 @@ ${XDG_CONFIG_HOME:-~/.config}/opencode/cli.json
 | `context_length` | 上下文上限 | 否 |
 | `context_window` | 已用/总上下文 | 是（tokens + %） |
 | `generation_metrics` | 当前 session 当前 turn 的生成速度 `gen 42 tok/s` | 否 |
-| `family_generation` | 当前 session + 活跃 subagents 的 wall-clock union 速度 `all gen 42 tok/s`，默认关闭 | 否 |
+| `family_generation` | 当前 turn 窗口内当前 session 与所有 subagents 的生成速度总和 `all gen 42 tok/s`，默认关闭 | 否 |
 | `subagent_status` | running subagent 数量；完成后短暂显示 `sub N done`，有数据时带速度 | 是（仅 running 数量） |
 | `agent_status` | 主 session 是否 running | 是（spinner） |
 | `quota_5h` | provider 5h quota 使用百分比 | 仅 Console/Go |
@@ -101,9 +101,9 @@ repo | branch | git_diff_stats | quota_5h | quota_weekly | provider_balance
 
 内置 footer 已经显示 context/cost/subagent 时，再启用重复字段会出现两份数字；这些字段仍保留为可选。
 
-`generation_metrics` 使用 v2 的 step 级 `streamed - created` 计算当前 session 的 provider-active 生成速度，不包含 TTFT。
+`generation_metrics` 使用 step 级 `streamed - (firstToken ?? created)` 计算当前 session 的 provider-active 生成速度：OpenCode V2（2.5+）提供 `firstToken` 时排除 TTFT，旧记录回退到 `created`。插件不显示 TTFT 字段。
 
-`family_generation` 默认关闭。它把当前 session 与 subagent 的 `[created, streamed]` 区间做 wall-clock union，因此并发 subagent 不会重复计算重叠时间；消息不完整或 turn 归属不明确时省略。
+`family_generation` 默认关闭。它汇总当前 turn 窗口内当前 session 与 subagent 的生成速度：每个 agent 先按 `sum(output + reasoning) / union(firstToken ?? created, streamed)` 计算自己的平均速度，再相加，所以 `all gen` 等于主 agent 的 `gen` 加上各 subagent 的速度，串行或并发都按总和显示。当前 turn 内所有已完成的 subagent turns 以及当前 turn 创建的后台 subagent 都计入。消息未同步或当前 turn 边界不明确时省略。
 
 ## 支持的 Providers
 
@@ -135,7 +135,7 @@ Endpoint 细节见 [doc/provider-query-methods.md](doc/provider-query-methods.md
 
 ## 配置存储
 
-字段选择通过 OpenCode V2 `context.storage.store` 保存，由 OpenCode 按插件 id 自动命名空间化。首次在尚未保存 V2 设置时，会一次性导入旧版 `statusline-plugin.json`（`OPENCODE_STATUSLINE_CONFIG`、`XDG_DATA_HOME` 或 data 目录）的字段选择；之后只读取 V2 storage。不再需要 `OPENCODE_STATUSLINE_STATE_DIR`。
+字段选择通过 OpenCode V2 `context.storage.store` 保存，由 OpenCode 按插件 id 自动命名空间化。首次在尚未保存 V2 设置时，会一次性导入旧版 `statusline-plugin.json`（`OPENCODE_STATUSLINE_CONFIG`、`OPENCODE_STATUSLINE_DATA_DIR`、`XDG_DATA_HOME` 或默认 data 目录）的字段选择；之后只读取 V2 storage。不再需要 `OPENCODE_STATUSLINE_STATE_DIR`。
 
 ## 开发
 
@@ -156,6 +156,11 @@ src/
     statusline.ts          snapshot + field rendering
     statusline-view.tsx    prompt.footer.status component
     statusline-config.ts   field definitions / parsing / defaults
+    statusline-editor.ts   /statusline selector + save queue
+    statusline-events.ts   event refresh, badge, family sync controller
+    statusline-view-logic.ts  pure subtree / family sync helpers
+    subagent-badge.ts      subagent completion tracker
+    legacy-config.ts       one-time import of V1 statusline-plugin.json
     quota.ts               built-in Go usage + provider collector bridge
     quota-dialog.tsx       /quota dialog
     providers.ts           provider barrel

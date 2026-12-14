@@ -5,7 +5,7 @@ import { useTerminalDimensions } from "@opentui/solid";
 import { For, Show, createMemo, createResource } from "solid-js";
 import { formatUsageReport } from "./usage-format.js";
 import { loadQuotaReport, type QuotaTarget } from "./quota.js";
-import { isRecord, toNonEmptyString } from "./format.js";
+import { isRecord, toNonEmptyString, truncateText } from "./format.js";
 import type { ProviderInfoLike } from "./providers.js";
 
 type UsageRow = {
@@ -55,13 +55,14 @@ export function resolveQuotaTarget(context: Context): QuotaTarget | undefined {
   };
 }
 
-function QuotaDialog(props: { context: Context; target: QuotaTarget }) {
+function QuotaDialog(props: { context: Context; initialTarget: QuotaTarget }) {
   const theme = () => props.context.theme.surface("dialog");
   const dimensions = useTerminalDimensions();
   const maxHeight = () =>
     Math.max(3, dimensions().height - Math.floor(dimensions().height / 4) - 8);
-  const [report] = createResource(() =>
-    loadQuotaReport(props.context, props.target, { force: true })
+  const target = createMemo(() => resolveQuotaTarget(props.context) ?? props.initialTarget);
+  const [report] = createResource(target, (current) =>
+    loadQuotaReport(props.context, current, { force: true })
   );
   const rows = createMemo(() => {
     const value = report();
@@ -71,7 +72,9 @@ function QuotaDialog(props: { context: Context; target: QuotaTarget }) {
   return (
     <box paddingLeft={2} paddingRight={2} gap={1}>
       <box flexDirection="row" justifyContent="space-between">
-        <text fg={theme().text.base}>{`Provider quota · ${props.target.providerName ?? props.target.providerID}`}</text>
+        <text fg={theme().text.base}>
+          {truncateText(`Provider quota · ${target().providerName ?? target().providerID}`, 120)}
+        </text>
         <text fg={theme().text.muted} onMouseUp={() => props.context.ui.dialog.clear()}>
           esc
         </text>
@@ -115,7 +118,7 @@ function QuotaDialog(props: { context: Context; target: QuotaTarget }) {
         }
       >
         <text fg={theme().text.feedback.error.base} wrapMode="word">
-          {report.error instanceof Error ? report.error.message : String(report.error)}
+          {truncateText(report.error instanceof Error ? report.error.message : String(report.error), 400)}
         </text>
       </Show>
       <box flexDirection="row" justifyContent="flex-end" paddingBottom={1}>
@@ -141,6 +144,9 @@ export function openQuotaDialog(context: Context): void {
     });
     return;
   }
-  context.ui.dialog.show(() => <QuotaDialog context={context} target={target} />);
+  if (target.location && context.data.location.provider.list(target.location) === undefined) {
+    void context.data.location.provider.sync(target.location).catch(() => undefined);
+  }
+  context.ui.dialog.show(() => <QuotaDialog context={context} initialTarget={target} />);
   context.ui.dialog.set({ size: "large" });
 }

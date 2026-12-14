@@ -160,6 +160,86 @@ describe("quota loading", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it("marks a still-fresh cache stale when a forced quota refresh fails", async () => {
+    let now = 1_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    process.env.OPENROUTER_API_KEY = "key";
+    const context = contextWith({ limits: { data: null } });
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(jsonResponse({ data: { limit_remaining: 10 } }))
+      .mockRejectedValueOnce(new Error("network down"));
+
+    const first = await loadQuotaReport(context, { providerID: "openrouter" }, { force: true });
+    now += 5_000;
+    const second = await loadQuotaReport(context, { providerID: "openrouter" }, { force: true });
+
+    expect(first.ok).toBe(true);
+    expect(second.ok).toBe(true);
+    expect(second.stale).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("isolates built-in Go usage by workspace ID", async () => {
+    const context = contextWith({
+      limits: {
+        data: {
+          workspace: { id: "workspace", usageURL: "https://opencode.ai" },
+          go: {
+            rolling: { percent: 12, limited: false, resetsAt: 1_000 },
+            weekly: { percent: 34, limited: false, resetsAt: 2_000 },
+            monthly: { percent: 56, limited: false, resetsAt: 3_000 }
+          },
+          budgets: []
+        }
+      }
+    });
+    const target = { providerID: "opencode-go", providerInfo: { id: "opencode-go", integrationID: "opencode" } };
+
+    await loadQuotaReport(context, { ...target, location: { directory: "/repo", workspaceID: "ws-a" } });
+    await loadQuotaReport(context, { ...target, location: { directory: "/repo", workspaceID: "ws-b" } });
+
+    expect(context.client.experimental.usage.limits).toHaveBeenCalledTimes(2);
+  });
+
+  it("refreshes target metadata when serving built-in Go cache hits", async () => {
+    const context = contextWith({
+      limits: {
+        data: {
+          workspace: { id: "workspace", usageURL: "https://opencode.ai" },
+          go: {
+            rolling: { percent: 12, limited: false, resetsAt: 1_000 },
+            weekly: { percent: 34, limited: false, resetsAt: 2_000 },
+            monthly: { percent: 56, limited: false, resetsAt: 3_000 }
+          },
+          budgets: []
+        }
+      }
+    });
+    const target = { providerID: "opencode-go", providerInfo: { id: "opencode-go", integrationID: "opencode" } };
+
+    const first = await loadQuotaReport(context, { ...target, modelID: "model-a", providerName: "Go" });
+    const second = await loadQuotaReport(context, { ...target, modelID: "model-b", providerName: "Go 2" });
+
+    expect(context.client.experimental.usage.limits).toHaveBeenCalledTimes(1);
+    expect(first.modelID).toBe("model-a");
+    expect(second).toMatchObject({ modelID: "model-b", providerName: "Go 2" });
+  });
+
+  it("clears provider usage caches together with quota caches", async () => {
+    process.env.OPENROUTER_API_KEY = "key";
+    const context = contextWith({ limits: { data: null } });
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(jsonResponse({ data: { limit_remaining: 10 } }));
+
+    await loadQuotaReport(context, { providerID: "openrouter" });
+    clearQuotaCaches();
+    await loadQuotaReport(context, { providerID: "openrouter" });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it("does not send a Console credential to the Go fallback endpoint", async () => {
     delete process.env.OPENCODE_API_KEY;
     const context = contextWith({

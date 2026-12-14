@@ -15,8 +15,25 @@ async function collectOpenRouter(input: AdapterInput): Promise<UsageReport> {
     const payload = await fetchJson("https://openrouter.ai/api/v1/key", {
       headers: { Authorization: `Bearer ${credential.token}`, "User-Agent": USER_AGENT }
     });
-    const data = isRecord(payload) && isRecord(payload.data) ? payload.data : payload;
-    if (!isRecord(data)) throw new Error("Unexpected response shape");
+    if (!isRecord(payload)) throw new Error("Unexpected response shape");
+    if (isRecord(payload.error)) {
+      throw new Error(toNonEmptyString(payload.error.message) ?? "OpenRouter API error");
+    }
+    if ("data" in payload && !isRecord(payload.data)) throw new Error("Unexpected response shape");
+    const data = isRecord(payload.data) ? payload.data : payload;
+    const recognized = [
+      "label",
+      "limit",
+      "limit_remaining",
+      "limit_reset",
+      "usage",
+      "usage_daily",
+      "usage_weekly",
+      "usage_monthly",
+      "byok_usage",
+      "is_free_tier"
+    ].some((key) => key in data);
+    if (!recognized) throw new Error("No usage data found in response");
     const report = baseReport({ ...input, auth: credential.source });
     const label = toNonEmptyString(data.label);
     if (label) report.items.push({ label: "Key label", value: label });

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_STATUSLINE_FIELDS,
+  normalizeStatuslineField,
   normalizeStatuslineFields,
   parseStatuslineFieldArguments,
   toggleStatuslineField
@@ -16,6 +17,15 @@ describe("parseStatuslineFieldArguments", () => {
       "quota_5h",
       "session_total"
     ]);
+  });
+
+  it("keeps the legacy ttft aliases mapped to generation speed", () => {
+    expect(parseStatuslineFieldArguments("ttft").fields).toEqual(["generation_metrics"]);
+    expect(parseStatuslineFieldArguments("TTFT/speed").fields).toEqual(["generation_metrics"]);
+  });
+
+  it("normalizes field labels with hyphens", () => {
+    expect(normalizeStatuslineField("All-agent generation speed")).toBe("family_generation");
   });
 
   it("supports clear", () => {

@@ -37,6 +37,17 @@ describe("V1 statusline config bridge", () => {
     ]);
   });
 
+  it("keeps legacy aliases and labels such as ttft during migration", () => {
+    legacyFile(
+      JSON.stringify({
+        version: 1,
+        fields: ["ttft", "speed", "TTFT/speed", "All-agent generation speed"]
+      })
+    );
+
+    expect(loadLegacyStatuslineFields()).toEqual(["generation_metrics", "family_generation"]);
+  });
+
   it("preserves an explicitly cleared selection", () => {
     legacyFile(JSON.stringify({ version: 1, fields: [] }));
 

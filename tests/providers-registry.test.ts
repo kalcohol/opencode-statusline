@@ -18,9 +18,10 @@ describe("provider adapter registry", () => {
     for (const adapter of PROVIDER_ADAPTERS) {
       expect(adapter.integrationIDs.length).toBeGreaterThan(0);
       for (const integrationID of adapter.integrationIDs) {
-        expect(resolveProviderAdapter(integrationID)).toBeDefined();
+        expect(resolveProviderAdapter(integrationID)?.id).toBe(adapter.id);
       }
     }
+    expect(resolveProviderAdapter("  OpenRouter  ")?.id).toBe("openrouter");
   });
 
   it("returns undefined for unknown providers", () => {

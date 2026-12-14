@@ -126,7 +126,7 @@ function integrationMismatch(
 
 export function readCachedProviderUsage(
   input: CollectProviderUsageInput,
-  options: { allowStale?: boolean } = {}
+  options: { allowStale?: boolean; markStale?: boolean } = {}
 ): UsageReport | undefined {
   const adapter = resolveProviderAdapter(input.providerID);
   if (!adapter) return undefined;
@@ -136,12 +136,15 @@ export function readCachedProviderUsage(
   const fresh = cached.expiresAt > now;
   if (fresh || (options.allowStale && cached.staleUntil > now)) {
     const report = reportForInput(cached.report, input);
-    return fresh ? report : { ...report, stale: true };
+    return fresh && !options.markStale ? report : { ...report, stale: true };
   }
   return undefined;
 }
 
+let cacheGeneration = 0;
+
 export function clearProviderUsageCache(): void {
+  cacheGeneration += 1;
   cache.clear();
   inflight.clear();
 }
@@ -178,6 +181,7 @@ export async function collectProviderUsage(input: CollectProviderUsageInput): Pr
   const pending = inflight.get(cacheKey);
   if (pending) return reportForInput(await pending, input);
 
+  const generation = cacheGeneration;
   const promise = (async () => {
     const report = await adapter.collect({
       providerID: input.providerID,
@@ -186,12 +190,15 @@ export async function collectProviderUsage(input: CollectProviderUsageInput): Pr
       providerInfo: input.providerInfo,
       ...resolved
     });
-    if (report.ok) {
+    if (report.ok && generation === cacheGeneration) {
       const now = Date.now();
-      if (cache.size > 100) {
-        for (const [key, entry] of cache) {
-          if (entry.staleUntil <= now) cache.delete(key);
-        }
+      for (const [key, entry] of cache) {
+        if (entry.staleUntil <= now) cache.delete(key);
+      }
+      while (cache.size >= 100) {
+        const oldest = cache.keys().next().value;
+        if (oldest === undefined) break;
+        cache.delete(oldest);
       }
       cache.set(cacheKey, {
         expiresAt: now + CACHE_TTL_MS,

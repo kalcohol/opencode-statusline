@@ -10,7 +10,7 @@ export const STATUSLINE_FIELDS = [
   { id: "context_remaining", label: "Context remaining", aliases: ["ctx_left", "left"] },
   { id: "context_length", label: "Context length", aliases: ["context_limit", "ctx_limit", "ctx_max", "model_context", "window"] },
   { id: "context_window", label: "Context used/total", aliases: ["ctx_total", "context_total"] },
-  { id: "generation_metrics", label: "Generation speed", aliases: ["speed", "generation_speed", "gen_speed", "tokens_per_second", "tps", "perf"] },
+  { id: "generation_metrics", label: "Generation speed", aliases: ["speed", "generation_speed", "gen_speed", "tokens_per_second", "tps", "perf", "ttft", "ttft/speed"] },
   { id: "family_generation", label: "All-agent generation speed", aliases: ["family_speed", "family_gen", "family_tps", "all_gen", "team_gen"] },
   { id: "subagent_status", label: "Subagent status", aliases: ["subagent", "subagents", "sub"] },
   { id: "agent_status", label: "Main agent status", aliases: ["agent", "status"] },
@@ -36,7 +36,7 @@ export const DEFAULT_STATUSLINE_FIELDS: readonly StatuslineFieldID[] = [
 const FIELD_BY_TOKEN = new Map<string, StatuslineFieldID>();
 for (const field of STATUSLINE_FIELDS) {
   FIELD_BY_TOKEN.set(field.id, field.id);
-  FIELD_BY_TOKEN.set(field.label.toLowerCase().replace(/\s+/g, "_"), field.id);
+  FIELD_BY_TOKEN.set(field.label.toLowerCase().replace(/[-\s]+/g, "_"), field.id);
   for (const alias of field.aliases) FIELD_BY_TOKEN.set(alias, field.id);
 }
 

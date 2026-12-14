@@ -20,6 +20,10 @@ src/
     statusline.ts          snapshot + pure field rendering
     statusline-view.tsx    prompt.footer.status component
     statusline-config.ts   field definitions, defaults, argument parsing
+    statusline-editor.ts   /statusline selector and save queue
+    statusline-events.ts   event refresh, badge, family sync controller
+    statusline-view-logic.ts  pure subtree and family sync helpers
+    subagent-badge.ts      subagent completion tracker
     legacy-config.ts       one-time import of V1 statusline-plugin.json
     quota.ts               built-in Go usage + provider collector bridge
     quota-dialog.tsx       /quota dialog
@@ -81,6 +85,7 @@ prompt.footer.file
 | session family | `context.data.session.family(id)` |
 | session cost/tokens | `SessionInfo.cost` / `SessionInfo.tokens` |
 | context tokens | `context.data.session.message.list(id)` + 最後の usage 付き assistant |
+| subagent transcript | host message store を優先し、未フォローの subagent は `context.client.message.list()` で直接読み込み（OpenCode 2.5 native TUI 対応） |
 | context limit | `context.data.location.model.list(location)` |
 | branch | `context.data.location.vcs.info(location)?.branch.current` |
 | git diff stats | `context.client.vcs.status({ location })` |
@@ -124,12 +129,12 @@ context/cost/subagent/agent status は選択可能ですが、重複を避ける
 `generation_metrics` は現在 session の turn の assistant steps を使います。
 
 ```text
-tokensPerSecond = sum(output + reasoning) / sum(streamed - created)
+tokensPerSecond = sum(output + reasoning) / sum(streamed - (firstToken ?? created))
 ```
 
-V2 の `streamed` は provider response body の終了時刻であり、初回 token 時刻ではないため TTFT は表示しません。
+V2 の `streamed` は provider response body の終了時刻です。OpenCode V2（2.5+）の `firstToken` がある場合はそこから decode 速度を計算して TTFT を除外し、古い記録は `created` にフォールバックします。TTFT フィールド自体は表示しません。
 
-`family_generation` はデフォルト無効です。現在 session と subagent の `[created, streamed]` 区間を wall-clock union し、`sum(output + reasoning) / union` で family throughput を計算します。並行 subagent の重複時間は 1 回だけ数えます。subagent の対象区間は parent turn の `completed`（running 中は now）までなので、parent の tool settlement 中に走る subagent も含まれます。メッセージ未同期や turn 归属が不明な場合は省略します。
+`family_generation` はデフォルト無効です。現在 session と全 subagent の生成速度を合計します。各 agent は `sum(output + reasoning) / union(firstToken ?? created, streamed)` で自身の平均速度を計算し、その速度を加算します。subagent の対象区間は parent turn の `completed`（running 中は now）までで、その区間内に完了した subagent の全 turn、parent の tool settlement 中に走る subagent、複数 turn の subagent、現在 turn で作成されて background 実行される subagent も含まれます。これにより `all gen` はメイン agent の速度 + 各 subagent の速度となり、逐次でも並行でも合計として表示されます。メッセージ未同期や現在 turn の境界が不明な場合は省略します。
 
 ## コマンド
 
@@ -185,7 +190,7 @@ OpenCode Go が組み込み `usage.limits` を使えるのは `integrationID ===
 - `scripts/prepare-tui-dist.mjs` が `dist/**/*.jsx` を Babel + `babel-preset-solid` で変換。
 - `dist/tui.js` が V2 TUI entry。
 - 依存:
-  - `@opencode/plugin` / `@opencode/client` は dependency
+  - `@opencode/plugin` / `@opencode/client` は peer + dev dependency
   - `@opentui/core` / `@opentui/solid` / `solid-js` は peer
 
 ## 制限

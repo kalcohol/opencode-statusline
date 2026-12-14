@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { CredentialEntry } from "@opencode/client";
 
 export type CredentialSet = readonly CredentialEntry[];
@@ -20,34 +21,37 @@ export type OAuthCredential = {
   source: CredentialSource;
 };
 
+function trimmed(value: string | undefined): string | undefined {
+  const text = value?.trim();
+  return text ? text : undefined;
+}
+
 function credentialSource(entry: CredentialEntry): CredentialSource {
   return { type: "credential", label: entry.label || entry.integrationID };
 }
 
 function credentialOrgID(entry: CredentialEntry): string | undefined {
-  const metadata = entry.value.type === "external" ? undefined : entry.value.metadata;
+  const metadata = entry.value.metadata;
   if (!metadata) return undefined;
   for (const key of ["orgID", "orgId", "organizationID", "organizationId"]) {
     const value = metadata[key];
-    if (typeof value === "string" && value.trim()) return value;
+    if (typeof value === "string" && value.trim()) return value.trim();
   }
   return undefined;
 }
 
 function tokenFromEntry(entry: CredentialEntry): string | undefined {
-  return entry.value.type === "key" ? entry.value.key || undefined : undefined;
+  return entry.value.type === "key" ? trimmed(entry.value.key) : undefined;
 }
 
-function fingerprintValue(entry: CredentialEntry): string {
-  if (entry.value.type === "key") return entry.value.key;
-  if (entry.value.type === "oauth") return entry.value.access;
-  return entry.value.type;
+function accessFromEntry(entry: CredentialEntry): string | undefined {
+  return entry.value.type === "oauth" ? trimmed(entry.value.access) : undefined;
 }
 
-function fingerprintMetadata(entry: CredentialEntry): string {
-  if (entry.value.type === "external") return "";
-  const metadata = entry.value.metadata;
-  return metadata ? JSON.stringify(metadata) : "";
+function hasUsableValue(entry: CredentialEntry, valueType?: "key" | "oauth"): boolean {
+  if (valueType === "key") return tokenFromEntry(entry) !== undefined;
+  if (valueType === "oauth") return accessFromEntry(entry) !== undefined;
+  return tokenFromEntry(entry) !== undefined || accessFromEntry(entry) !== undefined;
 }
 
 function findEntry(
@@ -60,14 +64,12 @@ function findEntry(
     if (!integrationID) continue;
     const matches = credentials.filter(
       (entry) =>
+        entry.active &&
         entry.integrationID === integrationID &&
-        (valueType !== undefined
-          ? entry.value.type === valueType
-          : tokenFromEntry(entry) !== undefined)
+        (valueType === undefined || entry.value.type === valueType) &&
+        hasUsableValue(entry, valueType)
     );
-    if (!matches.length) continue;
-    const active = matches.filter((entry) => entry.active);
-    return (active.length ? active : matches).at(-1);
+    if (matches.length) return matches.at(-1);
   }
   return undefined;
 }
@@ -97,14 +99,15 @@ export function resolveOAuthCredential(input: {
 }): OAuthCredential | undefined {
   const entry = findEntry(input.credentials, input.integrationIDs, "oauth");
   if (!entry || entry.value.type !== "oauth") return undefined;
+  const access = accessFromEntry(entry);
+  if (!access) return undefined;
   const metadata = entry.value.metadata;
   const accountId =
-    (typeof metadata?.accountID === "string" && metadata.accountID) ||
-    (typeof metadata?.accountId === "string" && metadata.accountId) ||
-    undefined;
+    (typeof metadata?.accountID === "string" ? trimmed(metadata.accountID) : undefined) ??
+    (typeof metadata?.accountId === "string" ? trimmed(metadata.accountId) : undefined);
   return {
-    access: entry.value.access,
-    refresh: entry.value.refresh || undefined,
+    access,
+    refresh: trimmed(entry.value.refresh),
     expires: typeof entry.value.expires === "number" ? entry.value.expires : undefined,
     accountId,
     source: credentialSource(entry)
@@ -117,12 +120,29 @@ export function describeCredentialSource(source: CredentialSource | undefined): 
   return `credential:${source.label}`;
 }
 
+function fingerprintEntry(entry: CredentialEntry): readonly unknown[] {
+  const value = entry.value.type === "key"
+    ? { type: entry.value.type, key: entry.value.key, metadata: entry.value.metadata ?? null }
+    : entry.value.type === "oauth"
+      ? {
+          type: entry.value.type,
+          methodID: entry.value.methodID,
+          refresh: entry.value.refresh,
+          access: entry.value.access,
+          expires: entry.value.expires,
+          metadata: entry.value.metadata ?? null
+        }
+      : {
+          type: entry.value.type,
+          methodID: entry.value.methodID,
+          metadata: entry.value.metadata ?? null
+        };
+  return [entry.id, entry.integrationID, entry.label, entry.active ? "1" : "0", value];
+}
+
 export function credentialFingerprint(credentials: CredentialSet | undefined): string {
   if (!credentials?.length) return "none";
-  return credentials
-    .map((entry) => {
-      const value = fingerprintValue(entry);
-      return `${entry.id}:${entry.integrationID}:${entry.label}:${entry.active ? "1" : "0"}:${value}:${fingerprintMetadata(entry)}`;
-    })
-    .join("\n");
+  return createHash("sha256")
+    .update(JSON.stringify(credentials.map(fingerprintEntry)))
+    .digest("hex");
 }

@@ -147,7 +147,7 @@ describe("statusline snapshot rendering", () => {
     ]);
   });
 
-  it("uses wall-clock union for family generation speed", () => {
+  it("sums per-agent generation speeds across the family", () => {
     const user = (id: string, created: number) =>
       ({ id, type: "user", time: { created } }) as unknown as SessionMessageInfo;
     const parentMessages = [
@@ -165,7 +165,7 @@ describe("statusline snapshot rendering", () => {
         children: [{ messages: childMessages }],
         now: 20_000
       })?.tokensPerSecond
-    ).toBeCloseTo(200 / 15, 2);
+    ).toBeCloseTo(20, 2);
 
     expect(
       familyGenerationMetrics({
@@ -180,7 +180,7 @@ describe("statusline snapshot rendering", () => {
         ],
         now: 25_000
       })?.tokensPerSecond
-    ).toBe(10);
+    ).toBe(20);
   });
 
   it("uses the last completed turn when idle markers trail the parent history", () => {
@@ -221,7 +221,7 @@ describe("statusline snapshot rendering", () => {
     expect(
       familyGenerationMetrics({
         parentMessages,
-        children: [{ messages: laterChildMessages }],
+        children: [{ messages: laterChildMessages, createdAt: -1 }],
         now: 25_000
       })?.tokensPerSecond
     ).toBe(10);
@@ -272,7 +272,162 @@ describe("statusline snapshot rendering", () => {
         parentRunning: false,
         now: 10_000
       })?.tokensPerSecond
-    ).toBeCloseTo(500 / 3, 2);
+    ).toBeCloseTo(300, 2);
+  });
+
+  it("includes every completed child turn that overlaps the parent turn", () => {
+    const user = (id: string, created: number) =>
+      ({ id, type: "user", time: { created } }) as unknown as SessionMessageInfo;
+    const idle = (id: string, created: number) =>
+      ({ id, type: "idle", time: { created } }) as unknown as SessionMessageInfo;
+    const parentMessages = [
+      user("parent-user", 500),
+      assistant({ id: "parent-assistant", created: 500, streamed: 5_000, completed: 5_100, tokens: tokens(100, 500, 0) })
+    ];
+    const childMessages = [
+      user("child-user-1", 1_000),
+      assistant({ id: "child-assistant-1", created: 1_000, streamed: 2_000, completed: 2_100, tokens: tokens(100, 100, 0) }),
+      idle("child-idle-1", 2_200),
+      user("child-user-2", 3_000),
+      assistant({ id: "child-assistant-2", created: 3_000, streamed: 4_000, completed: 4_100, tokens: tokens(100, 200, 0) })
+    ];
+
+    expect(
+      familyGenerationMetrics({
+        parentMessages,
+        children: [{ messages: childMessages }],
+        parentRunning: false,
+        now: 10_000
+      })?.tokensPerSecond
+    ).toBeCloseTo(500 / 4.5 + 150, 2);
+  });
+
+  it("keeps completed child work while a later child turn is still streaming", () => {
+    const user = (id: string, created: number) =>
+      ({ id, type: "user", time: { created } }) as unknown as SessionMessageInfo;
+    const idle = (id: string, created: number) =>
+      ({ id, type: "idle", time: { created } }) as unknown as SessionMessageInfo;
+    const parentMessages = [
+      user("parent-user", 0),
+      assistant({ id: "parent-assistant", created: 0, streamed: 5_000, completed: 5_100, tokens: tokens(100, 500, 0) })
+    ];
+    const childMessages = [
+      user("child-user-1", 100),
+      assistant({ id: "child-assistant-1", created: 100, streamed: 1_000, completed: 1_100, tokens: tokens(100, 100, 0) }),
+      idle("child-idle-1", 1_200),
+      user("child-user-2", 2_000),
+      {
+        ...assistant({ id: "child-assistant-2", created: 2_000 }),
+        time: { created: 2_000 }
+      } as unknown as SessionMessageInfo
+    ];
+
+    expect(
+      familyGenerationMetrics({
+        parentMessages,
+        children: [{ messages: childMessages }],
+        parentRunning: false,
+        now: 10_000
+      })?.tokensPerSecond
+    ).toBeCloseTo(100 + 100 / 0.9, 2);
+  });
+
+  it("counts child generation while the parent step is still running a tool", () => {
+    const user = (id: string, created: number) =>
+      ({ id, type: "user", time: { created } }) as unknown as SessionMessageInfo;
+    const parentMessages = [
+      user("parent-user", 0),
+      {
+        ...assistant({ id: "parent-assistant", created: 100 }),
+        tokens: undefined,
+        time: { created: 100, streamed: 1_000 }
+      } as unknown as SessionMessageInfo
+    ];
+    const childMessages = [
+      user("child-user", 1_500),
+      assistant({ id: "child-assistant", created: 1_500, streamed: 3_500, completed: 3_600, tokens: tokens(100, 400, 0) })
+    ];
+
+    expect(
+      familyGenerationMetrics({
+        parentMessages,
+        parentRunning: true,
+        children: [{ messages: childMessages }],
+        now: 4_000
+      })?.tokensPerSecond
+    ).toBe(400 / 2);
+  });
+
+  it("includes background subagents spawned during the parent turn after it completed", () => {
+    const user = (id: string, created: number) =>
+      ({ id, type: "user", time: { created } }) as unknown as SessionMessageInfo;
+    const parentMessages = [
+      user("parent-user", 0),
+      assistant({ id: "parent-assistant", created: 0, streamed: 500, completed: 1_000, tokens: tokens(100, 100, 0) })
+    ];
+    const childMessages = [
+      user("child-user", 1_500),
+      assistant({ id: "child-assistant", created: 1_500, streamed: 2_500, completed: 2_600, tokens: tokens(100, 400, 0) })
+    ];
+
+    expect(
+      familyGenerationMetrics({
+        parentMessages,
+        children: [{ messages: childMessages, createdAt: 100 }],
+        parentRunning: false,
+        now: 10_000
+      })?.tokensPerSecond
+    ).toBeCloseTo(600, 2);
+  });
+
+  it("counts only the spawned turn of a background child, not later turns", () => {
+    const user = (id: string, created: number) =>
+      ({ id, type: "user", time: { created } }) as unknown as SessionMessageInfo;
+    const idle = (id: string, created: number) =>
+      ({ id, type: "idle", time: { created } }) as unknown as SessionMessageInfo;
+    const parentMessages = [
+      user("parent-user", 0),
+      assistant({ id: "parent-assistant", created: 0, streamed: 500, completed: 1_000, tokens: tokens(100, 100, 0) })
+    ];
+    const childMessages = [
+      user("child-user-1", 100),
+      assistant({ id: "child-assistant-1", created: 100, streamed: 600, completed: 700, tokens: tokens(100, 100, 0) }),
+      idle("child-idle-1", 700),
+      user("child-user-2", 2_000),
+      assistant({ id: "child-assistant-2", created: 2_000, streamed: 3_000, completed: 3_100, tokens: tokens(100, 1_000, 0) })
+    ];
+
+    expect(
+      familyGenerationMetrics({
+        parentMessages,
+        children: [{ messages: childMessages, createdAt: 100 }],
+        parentRunning: false,
+        now: 10_000
+      })?.tokensPerSecond
+    ).toBeCloseTo(400, 2);
+  });
+
+  it("keeps zero-token child step duration in the agent denominator", () => {
+    const user = (id: string, created: number) =>
+      ({ id, type: "user", time: { created } }) as unknown as SessionMessageInfo;
+    const parentMessages = [
+      user("parent-user", 0),
+      assistant({ id: "parent-assistant", created: 0, streamed: 20_000, completed: 20_100, tokens: tokens(100, 200, 0) })
+    ];
+    const childMessages = [
+      user("child-user", 1_000),
+      assistant({ id: "child-zero", created: 1_000, streamed: 10_000, completed: 10_100, tokens: tokens(100, 0, 0) }),
+      assistant({ id: "child-output", created: 10_000, streamed: 11_000, completed: 11_100, tokens: tokens(100, 100, 0) })
+    ];
+
+    expect(
+      familyGenerationMetrics({
+        parentMessages,
+        children: [{ messages: childMessages, createdAt: -1 }],
+        parentRunning: false,
+        now: 25_000
+      })?.tokensPerSecond
+    ).toBeCloseTo(20, 2);
   });
 
   it("excludes child turns from before the parent turn", () => {
@@ -327,6 +482,26 @@ describe("statusline snapshot rendering", () => {
       "grandchild",
       "second"
     ]);
+  });
+
+  it("uses first-token timestamps for decode speed when available", () => {
+    const user = {
+      id: "user-1",
+      type: "user",
+      time: { created: 500 }
+    } as unknown as SessionMessageInfo;
+    const step = {
+      ...assistant({
+        id: "msg-1",
+        created: 1_000,
+        streamed: 2_000,
+        completed: 2_100,
+        tokens: tokens(100, 100, 0)
+      }),
+      time: { created: 1_000, firstToken: 1_500, streamed: 2_000, completed: 2_100 }
+    } as unknown as SessionMessageInfo;
+
+    expect(generationMetrics([user, step])?.tokensPerSecond).toBe(200);
   });
 
   it("weights generation speed by provider-active duration across the turn", () => {
@@ -544,6 +719,30 @@ describe("statusline snapshot rendering", () => {
     expect(hasVcsProvider(undefined)).toBe(false);
   });
 
+  it("sanitizes and bounds rendered statusline field text", () => {
+    const snapshot = buildStatuslineSnapshot({
+      messages: [],
+      models: [],
+      sessions: [session({ id: "root" })],
+      repo: "repo\nname\u001b[31m",
+      quotaReport: { ...quota, balances: [{ label: "remaining", value: "$12.34\nignored" }] }
+    });
+
+    expect(renderStatuslineParts(snapshot, ["repo", "provider_balance"])).toEqual([
+      { field: "repo", text: "repo name[31m" },
+      { field: "provider_balance", text: "bal $12.34 ignored" }
+    ]);
+  });
+
+  it("displays an unlimited provider balance", () => {
+    expect(
+      providerBalanceText({
+        ...quota,
+        balances: [{ label: "Credits", value: "unlimited" }]
+      })
+    ).toBe("bal unlimited");
+  });
+
   it("prefers remaining balance rows", () => {
     expect(
       providerBalanceText({
@@ -560,5 +759,30 @@ describe("statusline snapshot rendering", () => {
         balances: [{ label: "credits", value: "$12.345678" }]
       })
     ).toBe("bal $12.35");
+    expect(
+      providerBalanceText({
+        ...quota,
+        balances: [{ label: "remaining", value: "$10.000" }]
+      })
+    ).toBe("bal $10.00");
+    expect(
+      providerBalanceText({
+        ...quota,
+        balances: [{ label: "remaining", value: "$.1234" }]
+      })
+    ).toBe("bal $0.12");
+  });
+
+  it("uses adaptive precision for tiny positive session costs", () => {
+    const snapshot = buildStatuslineSnapshot({
+      messages: [],
+      models: [],
+      sessions: [session({ id: "root", cost: 0.004 })],
+      session: session({ id: "root", cost: 0.004 })
+    });
+
+    expect(renderStatuslineParts(snapshot, ["session_cost"])).toEqual([
+      { field: "session_cost", text: "cost $0.004" }
+    ]);
   });
 });
