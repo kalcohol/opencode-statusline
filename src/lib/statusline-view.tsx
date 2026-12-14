@@ -97,6 +97,7 @@ export function Statusline(props: {
     Record<string, readonly SessionMessageInfo[]>
   >({});
   const messageVersions = new Map<string, number>();
+  let messageFetchSequence = 0;
 
   const session = createMemo(() => props.context.data.session.get(props.sessionID));
   const messagesFor = (sessionID: string): readonly SessionMessageInfo[] => {
@@ -114,7 +115,7 @@ export function Statusline(props: {
   };
   const syncChildMessages = async (sessionID: string): Promise<void> => {
     if (!props.fields.includes("family_generation") && !props.fields.includes("subagent_status")) return;
-    const version = (messageVersions.get(sessionID) ?? 0) + 1;
+    const version = ++messageFetchSequence;
     messageVersions.set(sessionID, version);
     let directError: unknown;
     try {
@@ -137,7 +138,7 @@ export function Statusline(props: {
     throw directError;
   };
   const invalidateSessionMessages = (sessionID: string, refetch: boolean) => {
-    messageVersions.set(sessionID, (messageVersions.get(sessionID) ?? 0) + 1);
+    messageVersions.set(sessionID, ++messageFetchSequence);
     dropFetchedMessages(sessionID);
     if (!refetch || !props.fields.includes("family_generation")) return;
     if (sessionID !== props.sessionID && !sessions().some((item) => item.id === sessionID)) return;
@@ -225,11 +226,14 @@ export function Statusline(props: {
     setBadge: (state) => setSubagentDone(state)
   });
 
+  let activeSessionID = props.sessionID;
   createEffect(() => {
-    if (!wantVcs()) return;
-    const target = location();
-    if (!target) return;
-    void props.context.data.location.vcs.sync(target).catch(() => undefined);
+    const sessionID = props.sessionID;
+    if (sessionID === activeSessionID) return;
+    activeSessionID = sessionID;
+    messageVersions.clear();
+    setFetchedMessages({});
+    events.resetSession();
   });
 
   createEffect(() => {
@@ -245,6 +249,13 @@ export function Statusline(props: {
     if (!wantFamily()) return;
     const sessionID = props.sessionID;
     void syncChildMessages(sessionID).catch(() => undefined);
+  });
+
+  createEffect(() => {
+    if (!wantVcs()) return;
+    const target = location();
+    if (!target) return;
+    void props.context.data.location.vcs.sync(target).catch(() => undefined);
   });
 
   createEffect(() => {
@@ -293,16 +304,6 @@ export function Statusline(props: {
       .catch(() => {
         // Keep the last successful value for the same provider/model/location.
       });
-  });
-
-  let activeSessionID = props.sessionID;
-  createEffect(() => {
-    const sessionID = props.sessionID;
-    if (sessionID === activeSessionID) return;
-    activeSessionID = sessionID;
-    messageVersions.clear();
-    setFetchedMessages({});
-    events.resetSession();
   });
 
   const refreshChildMessage = (sessionID: string) => {
