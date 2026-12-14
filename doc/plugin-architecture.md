@@ -134,7 +134,7 @@ tokensPerSecond = sum(output + reasoning) / sum(streamed - (firstToken ?? create
 
 V2 的 `streamed` 是 provider 响应体结束时间；OpenCode V2（2.5+）的 `firstToken` 存在时从首 token 开始计算 decode 速度以排除 TTFT，旧记录回退到 `created`。插件不显示 TTFT 字段。
 
-`family_generation` 默认关闭。它计算所有 agent 生成速度的总和：对当前 session 和每个 subagent 分别按 `sum(output + reasoning) / union(firstToken ?? created, streamed)` 计算各自的平均速度，再相加（subagent 在 parent 当前 turn 到 `completed` 的窗口内，running 时到 now；汇总该窗口内所有已完成的 subagent turns，当前 turn 创建的后台 subagent 也计入）。因此 `all gen` = 主 agent 速度 + 各 subagent 速度，串行与并发都按总和显示。消息未同步或当前 turn 边界不明确时省略该字段。
+`family_generation` 默认关闭。它计算所有 agent 生成速度的总和：对当前 session 和每个 subagent 分别按 `sum(output + reasoning) / union(firstToken ?? created, streamed)` 计算各自的平均速度，再相加（subagent 在 parent 当前 turn 到 `completed` 的窗口内，running 时到 now；汇总该窗口内所有已完成的 subagent turns，当前 turn 创建的后台 subagent 的本次执行也计入，之后重新唤醒的 turn 不计入）。因此 `all gen` = 主 agent 速度 + 各 subagent 速度，串行与并发都按总和显示。消息未同步或当前 turn 边界不明确时省略该字段。
 
 ## 命令
 

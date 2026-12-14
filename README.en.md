@@ -99,7 +99,7 @@ Duplicate fields remain available but are omitted from defaults.
 
 `generation_metrics` uses step-level `streamed - (firstToken ?? created)` for the current session only. OpenCode V2 (2.5+) records provide `firstToken` to exclude TTFT from decode speed; older records fall back to `created`. The plugin does not display a TTFT field.
 
-`family_generation` is off by default. It sums generation speeds for the current session and every subagent in the current turn window: each agent first computes its own average as `sum(output + reasoning) / union(firstToken ?? created, streamed)`, then the agent speeds are added. Thus `all gen` equals the main agent `gen` plus every subagent speed, for both sequential and concurrent work. All completed subagent turns in the current turn and background subagents created in the current turn are included. It is omitted when messages are not synced or the current turn boundary is unclear.
+`family_generation` is off by default. It sums generation speeds for the current session and every subagent in the current turn window: each agent first computes its own average as `sum(output + reasoning) / union(firstToken ?? created, streamed)`, then the agent speeds are added. Thus `all gen` equals the main agent `gen` plus every subagent speed, for both sequential and concurrent work. All completed subagent turns in the current turn and the spawned execution of background subagents created in the current turn are included (later resumed turns are not). It is omitted when messages are not synced or the current turn boundary is unclear.
 
 ## Providers
 

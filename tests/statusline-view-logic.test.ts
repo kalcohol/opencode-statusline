@@ -46,6 +46,32 @@ describe("statusline view logic", () => {
     expect(messages[1]?.type === "assistant" ? messages[1].content : undefined).toEqual([]);
   });
 
+  it("paginates older child transcript pages in chronological order", async () => {
+    const firstPage = Array.from({ length: 100 }, (_, index) => ({
+      id: `m${200 - index}`,
+      type: "user",
+      time: { created: 200 - index }
+    })) as unknown as SessionMessageInfo[];
+    const secondPage = [{ id: "m100", type: "user", time: { created: 100 } }] as unknown as SessionMessageInfo[];
+    const calls: Array<{ cursor?: string }> = [];
+    const messages = await fetchSessionMessages(
+      {
+        message: {
+          async list(input) {
+            calls.push({ cursor: input.cursor });
+            if (input.cursor === "older") return { data: secondPage, cursor: {} };
+            return { data: firstPage, cursor: { next: "older" } };
+          }
+        }
+      },
+      "child"
+    );
+
+    expect(calls).toEqual([{ cursor: undefined }, { cursor: "older" }]);
+    expect(messages[0]?.id).toBe("m100");
+    expect(messages.at(-1)?.id).toBe("m200");
+  });
+
   it("merges direct and store messages by id with the store winning conflicts", () => {
     const direct = [
       { id: "a", type: "assistant", time: { created: 1 }, tokens: { input: 0, output: 1, reasoning: 0, cache: { read: 0, write: 0 } } },

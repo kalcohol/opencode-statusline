@@ -134,7 +134,7 @@ tokensPerSecond = sum(output + reasoning) / sum(streamed - (firstToken ?? create
 
 V2 の `streamed` は provider response body の終了時刻です。OpenCode V2（2.5+）の `firstToken` がある場合はそこから decode 速度を計算して TTFT を除外し、古い記録は `created` にフォールバックします。TTFT フィールド自体は表示しません。
 
-`family_generation` はデフォルト無効です。現在 session と全 subagent の生成速度を合計します。各 agent は `sum(output + reasoning) / union(firstToken ?? created, streamed)` で自身の平均速度を計算し、その速度を加算します。subagent の対象区間は parent turn の `completed`（running 中は now）までで、その区間内に完了した subagent の全 turn、parent の tool settlement 中に走る subagent、複数 turn の subagent、現在 turn で作成されて background 実行される subagent も含まれます。これにより `all gen` はメイン agent の速度 + 各 subagent の速度となり、逐次でも並行でも合計として表示されます。メッセージ未同期や現在 turn の境界が不明な場合は省略します。
+`family_generation` はデフォルト無効です。現在 session と全 subagent の生成速度を合計します。各 agent は `sum(output + reasoning) / union(firstToken ?? created, streamed)` で自身の平均速度を計算し、その速度を加算します。subagent の対象区間は parent turn の `completed`（running 中は now）までで、その区間内に完了した subagent の全 turn、parent の tool settlement 中に走る subagent、複数 turn の subagent、現在 turn で作成されて background 実行される subagent の今回の実行も含まれます（後から再開された turn は含まれません）。これにより `all gen` はメイン agent の速度 + 各 subagent の速度となり、逐次でも並行でも合計として表示されます。メッセージ未同期や現在 turn の境界が不明な場合は省略します。
 
 ## コマンド
 

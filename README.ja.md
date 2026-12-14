@@ -99,7 +99,7 @@ repo | branch | git_diff_stats | quota_5h | quota_weekly | provider_balance
 
 `generation_metrics` は現在 session の step 単位 `streamed - (firstToken ?? created)` を使います。OpenCode V2（2.5+）の `firstToken` がある場合は TTFT を除外し、古い記録は `created` にフォールバックします。TTFT フィールド自体は表示しません。
 
-`family_generation` はデフォルト無効です。現在 turn ウィンドウ内の現在 session と subagent の生成速度を合計します。各 agent は `sum(output + reasoning) / union(firstToken ?? created, streamed)` で自身の平均速度を計算し、その速度を加算するため、`all gen` はメイン agent の `gen` に各 subagent の速度を足した値になり、逐次でも並行でも合計として表示されます。現在 turn 内の完了済み subagent turn と、現在 turn で作成された background subagent も含まれます。メッセージ未同期や現在 turn の境界が不明な場合は省略します。
+`family_generation` はデフォルト無効です。現在 turn ウィンドウ内の現在 session と subagent の生成速度を合計します。各 agent は `sum(output + reasoning) / union(firstToken ?? created, streamed)` で自身の平均速度を計算し、その速度を加算するため、`all gen` はメイン agent の `gen` に各 subagent の速度を足した値になり、逐次でも並行でも合計として表示されます。現在 turn 内の完了済み subagent turn と、現在 turn で作成された background subagent の今回の実行も含まれます（後から再開された turn は含まれません）。メッセージ未同期や現在 turn の境界が不明な場合は省略します。
 
 ## Providers
 
