@@ -54,9 +54,22 @@ export async function fetchSessionMessages(
       cursor = response?.cursor?.next ?? undefined;
       if (!cursor || data.length === 0) break;
     }
-    return collected.reverse().map((message) =>
-      message.type === "assistant" ? ({ ...message, content: [] } as SessionMessageInfo) : message
-    );
+    return collected.reverse().map((message) => {
+      if (message.type === "assistant") return { ...message, content: [] } as SessionMessageInfo;
+      if (message.type === "user") {
+        return {
+          ...message,
+          text: "",
+          files: undefined,
+          agents: undefined,
+          skills: undefined
+        } as SessionMessageInfo;
+      }
+      if (message.type === "compaction") {
+        return { ...message, summary: "" } as SessionMessageInfo;
+      }
+      return message;
+    });
   } finally {
     clearTimeout(timer);
   }

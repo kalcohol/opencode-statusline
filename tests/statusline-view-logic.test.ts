@@ -19,7 +19,13 @@ describe("statusline view logic", () => {
 
   it("fetches child transcripts oldest-first and drops heavy assistant content", async () => {
     const call = { sessionID: "", limit: 0, order: "" };
-    const user = { id: "u", type: "user", time: { created: 1 } } as unknown as SessionMessageInfo;
+    const user = {
+      id: "u",
+      type: "user",
+      text: "secret prompt",
+      files: [{ uri: "data:image/png;base64,AAAA" }],
+      time: { created: 1 }
+    } as unknown as SessionMessageInfo;
     const assistant = {
       id: "a",
       type: "assistant",
@@ -43,6 +49,8 @@ describe("statusline view logic", () => {
 
     expect(call).toEqual({ sessionID: "child", limit: 100, order: "desc" });
     expect(messages.map((message) => message.id)).toEqual(["u", "a"]);
+    expect(messages[0]?.type === "user" ? messages[0].text : undefined).toBe("");
+    expect(messages[0]?.type === "user" ? messages[0].files : undefined).toBeUndefined();
     expect(messages[1]?.type === "assistant" ? messages[1].content : undefined).toEqual([]);
   });
 
