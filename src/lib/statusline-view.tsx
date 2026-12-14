@@ -233,7 +233,10 @@ export function Statusline(props: {
   });
 
   createEffect(() => {
-    if (!wantFamily()) return;
+    if (!wantFamily()) {
+      events.resetFamilySync();
+      return;
+    }
     refreshTick();
     events.syncFamily(sessions());
   });

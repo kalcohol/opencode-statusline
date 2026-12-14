@@ -345,14 +345,20 @@ function firstTurnSamples(
   for (let index = 0; index < limit; index += 1) {
     const message = messages[index];
     if (!started) {
-      if (message.type === "user" || message.type === "synthetic") started = true;
+      if (message.type === "user" || message.type === "synthetic") {
+        started = true;
+        continue;
+      }
+      // Assistant/idle rows before the first input mean the page starts inside
+      // an already-running or truncated turn; do not attribute a later turn.
+      if (message.type === "assistant" || message.type === "idle") return [];
       continue;
     }
     if (message.type === "idle") return samples;
     const sample = sampleForMessage(message);
     if (sample) samples.push(sample);
   }
-  return started ? samples : completedSamples(messages, boundary);
+  return started ? samples : [];
 }
 
 function clipSample(

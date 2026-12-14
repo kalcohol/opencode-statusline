@@ -92,6 +92,15 @@ export class StatuslineEvents {
     this.dependencies.refresh();
   }
 
+  resetFamilySync(): void {
+    this.lifecycle += 1;
+    this.familySynced.clear();
+    this.familySyncing.clear();
+    for (const timer of this.familyRetry.values()) clearTimeout(timer);
+    this.familyRetry.clear();
+    this.familyRetryAttempts.clear();
+  }
+
   syncFamily(sessions: readonly SessionIdentity[]): void {
     if (this.disposed) return;
     const lifecycle = this.lifecycle;

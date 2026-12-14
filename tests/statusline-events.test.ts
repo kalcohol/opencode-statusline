@@ -265,6 +265,20 @@ describe("statusline event wiring", () => {
     expect(syncMessages).toHaveBeenCalledWith("loaded");
   });
 
+  it("resyncs descendants after family sync bookkeeping is reset", () => {
+    const messages = new Map<string, SessionMessageInfo[]>();
+    messages.set("loaded", [user("loaded-user", 0)]);
+    const { events, syncMessages } = setup(messages);
+
+    events.syncFamily([{ id: "root" }, { id: "child" }, { id: "loaded" }]);
+    events.syncFamily([{ id: "root" }, { id: "child" }, { id: "loaded" }]);
+    expect(syncMessages).toHaveBeenCalledTimes(2);
+
+    events.resetFamilySync();
+    events.syncFamily([{ id: "root" }, { id: "child" }, { id: "loaded" }]);
+    expect(syncMessages).toHaveBeenCalledTimes(4);
+  });
+
   it("retries a failed descendant message sync on a later family sync", async () => {
     const messages = new Map<string, SessionMessageInfo[]>();
     messages.set("child", [user("child-user", 0)]);

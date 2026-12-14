@@ -75,6 +75,35 @@ export async function fetchSessionMessages(
   }
 }
 
+function messageFreshness(message: SessionMessageInfo): readonly [number, number] {
+  const value = message as {
+    time?: { created?: number; firstToken?: number; streamed?: number; completed?: number };
+    tokens?: unknown;
+  };
+  const time = value.time;
+  const latest = Math.max(
+    time?.completed ?? 0,
+    time?.streamed ?? 0,
+    time?.firstToken ?? 0,
+    time?.created ?? 0
+  );
+  const completeness =
+    (time?.completed !== undefined ? 4 : 0) +
+    (time?.streamed !== undefined ? 2 : 0) +
+    (value.tokens !== undefined ? 1 : 0);
+  return [latest, completeness];
+}
+
+function fresherMessage(
+  left: SessionMessageInfo,
+  right: SessionMessageInfo
+): SessionMessageInfo {
+  const leftRank = messageFreshness(left);
+  const rightRank = messageFreshness(right);
+  if (leftRank[0] !== rightRank[0]) return leftRank[0] > rightRank[0] ? left : right;
+  return leftRank[1] >= rightRank[1] ? left : right;
+}
+
 export function selectSessionMessages(
   fromStore: readonly SessionMessageInfo[],
   direct: readonly SessionMessageInfo[] | undefined
@@ -84,8 +113,12 @@ export function selectSessionMessages(
   const storeById = new Map(fromStore.map((message) => [message.id, message]));
   const merged = new Map<string, SessionMessageInfo>();
   for (const message of direct) merged.set(message.id, message);
-  // Store rows win when both carry the same id: they are updated by later events.
-  for (const message of fromStore) merged.set(message.id, message);
+  for (const message of fromStore) {
+    const existing = merged.get(message.id);
+    // Store rows normally win, but a stale store row (for example, before it
+    // received completion tokens) must not hide fresher direct-fetch data.
+    merged.set(message.id, existing ? fresherMessage(message, existing) : message);
+  }
   return [...merged.values()].sort(
     (left, right) =>
       ((left as { time?: { created?: number } }).time?.created ?? 0) -

@@ -95,6 +95,22 @@ describe("statusline view logic", () => {
     expect(merged.map((message) => message.id)).toEqual(["a", "b", "c"]);
     const b = merged[1];
     expect(b?.type === "assistant" ? b.tokens?.output : undefined).toBe(9);
+
+    const staleStore = [
+      { id: "d", type: "assistant", time: { created: 1 }, content: [] }
+    ] as unknown as SessionMessageInfo[];
+    const freshDirect = [
+      {
+        id: "d",
+        type: "assistant",
+        time: { created: 1, streamed: 2, completed: 3 },
+        content: [],
+        tokens: { input: 0, output: 12, reasoning: 0, cache: { read: 0, write: 0 } }
+      }
+    ] as unknown as SessionMessageInfo[];
+    const fresh = selectSessionMessages(staleStore, freshDirect)[0];
+    expect(fresh?.type === "assistant" ? fresh.tokens?.output : undefined).toBe(12);
+    expect(fresh?.type === "assistant" ? fresh.time.streamed : undefined).toBe(2);
   });
 
   it("targets each descendant until a non-empty sync succeeds", () => {

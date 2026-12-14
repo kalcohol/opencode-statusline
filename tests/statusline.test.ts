@@ -430,6 +430,32 @@ describe("statusline snapshot rendering", () => {
     ).toBeCloseTo(20, 2);
   });
 
+  it("does not attribute later child turns when the spawned turn start is truncated", () => {
+    const user = (id: string, created: number) =>
+      ({ id, type: "user", time: { created } }) as unknown as SessionMessageInfo;
+    const idle = (id: string, created: number) =>
+      ({ id, type: "idle", time: { created } }) as unknown as SessionMessageInfo;
+    const parentMessages = [
+      user("parent-user", 0),
+      assistant({ id: "parent-assistant", created: 0, streamed: 500, completed: 1_000, tokens: tokens(100, 100, 0) })
+    ];
+    const childMessages = [
+      assistant({ id: "child-assistant-1", created: 100, streamed: 600, completed: 700, tokens: tokens(100, 100, 0) }),
+      idle("child-idle-1", 700),
+      user("child-user-2", 2_000),
+      assistant({ id: "child-assistant-2", created: 2_000, streamed: 3_000, completed: 3_100, tokens: tokens(100, 1_000, 0) })
+    ];
+
+    expect(
+      familyGenerationMetrics({
+        parentMessages,
+        children: [{ messages: childMessages, createdAt: 100 }],
+        parentRunning: false,
+        now: 10_000
+      })?.tokensPerSecond
+    ).toBeCloseTo(200, 2);
+  });
+
   it("excludes child turns from before the parent turn", () => {
     const user = (id: string, created: number) =>
       ({ id, type: "user", time: { created } }) as unknown as SessionMessageInfo;
