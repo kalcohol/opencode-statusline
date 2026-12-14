@@ -380,6 +380,33 @@ describe("statusline snapshot rendering", () => {
     ).toBeCloseTo(600, 2);
   });
 
+  it("keeps all in-window turns for a child whose work finishes before the parent", () => {
+    const user = (id: string, created: number) =>
+      ({ id, type: "user", time: { created } }) as unknown as SessionMessageInfo;
+    const idle = (id: string, created: number) =>
+      ({ id, type: "idle", time: { created } }) as unknown as SessionMessageInfo;
+    const parentMessages = [
+      user("parent-user", 0),
+      assistant({ id: "parent-assistant", created: 0, streamed: 5_000, completed: 5_100, tokens: tokens(100, 500, 0) })
+    ];
+    const childMessages = [
+      user("child-user-1", 1_000),
+      assistant({ id: "child-assistant-1", created: 1_000, streamed: 2_000, completed: 2_100, tokens: tokens(100, 100, 0) }),
+      idle("child-idle-1", 2_100),
+      user("child-user-2", 3_000),
+      assistant({ id: "child-assistant-2", created: 3_000, streamed: 4_000, completed: 4_100, tokens: tokens(100, 200, 0) })
+    ];
+
+    expect(
+      familyGenerationMetrics({
+        parentMessages,
+        children: [{ messages: childMessages, createdAt: 100 }],
+        parentRunning: false,
+        now: 10_000
+      })?.tokensPerSecond
+    ).toBeCloseTo(100 + 150, 2);
+  });
+
   it("counts only the spawned turn of a background child, not later turns", () => {
     const user = (id: string, created: number) =>
       ({ id, type: "user", time: { created } }) as unknown as SessionMessageInfo;

@@ -423,12 +423,17 @@ export function familyGenerationMetrics(input: {
   addAgent(parent.samples);
   for (const child of input.children) {
     const inCurrentTurn = child.createdAt !== undefined && child.createdAt >= parent.startMs;
-    if (inCurrentTurn && !input.parentRunning) {
+    const allChildSamples = completedSamples(child.messages, child.boundary);
+    const backgroundContinuation =
+      inCurrentTurn &&
+      !input.parentRunning &&
+      allChildSamples.some((sample) => sample.end > windowEnd);
+    if (backgroundContinuation) {
       addAgent(firstTurnSamples(child.messages, child.boundary));
       continue;
     }
     const childSamples: GenerationSample[] = [];
-    for (const sample of completedSamples(child.messages, child.boundary)) {
+    for (const sample of allChildSamples) {
       if (sample.end < parent.startMs || (!inCurrentTurn && sample.start > windowEnd)) continue;
       const clipped = clipSample(sample, parent.startMs, windowEnd);
       if (clipped) childSamples.push(clipped);

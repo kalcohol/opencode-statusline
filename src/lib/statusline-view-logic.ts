@@ -119,11 +119,13 @@ export function selectSessionMessages(
     // received completion tokens) must not hide fresher direct-fetch data.
     merged.set(message.id, existing ? fresherMessage(message, existing) : message);
   }
-  return [...merged.values()].sort(
-    (left, right) =>
+  return [...merged.values()].sort((left, right) => {
+    const byTime =
       ((left as { time?: { created?: number } }).time?.created ?? 0) -
-      ((right as { time?: { created?: number } }).time?.created ?? 0)
-  );
+      ((right as { time?: { created?: number } }).time?.created ?? 0);
+    if (byTime !== 0) return byTime;
+    return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
+  });
 }
 
 export function isSubtreeSession(

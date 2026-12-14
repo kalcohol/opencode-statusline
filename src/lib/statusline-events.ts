@@ -25,6 +25,7 @@ export class StatuslineEvents {
   private readonly familySyncing = new Set<string>();
   private readonly familyRetry = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly familyRetryAttempts = new Map<string, number>();
+  private readonly familyEmptySyncs = new Map<string, number>();
   private readonly sessionVersions = new Map<string, number>();
   private badge: BadgeState = { count: 0 };
   private badgeGeneration = 0;
@@ -99,6 +100,7 @@ export class StatuslineEvents {
     for (const timer of this.familyRetry.values()) clearTimeout(timer);
     this.familyRetry.clear();
     this.familyRetryAttempts.clear();
+    this.familyEmptySyncs.clear();
   }
 
   syncFamily(sessions: readonly SessionIdentity[]): void {
@@ -118,7 +120,13 @@ export class StatuslineEvents {
           if (this.disposed || lifecycle !== this.lifecycle) return;
           this.familyRetryAttempts.delete(sessionID);
           this.clearFamilyRetry(sessionID);
-          if (this.dependencies.messages(sessionID).length === 0) return;
+          if (this.dependencies.messages(sessionID).length === 0) {
+            const emptySyncs = (this.familyEmptySyncs.get(sessionID) ?? 0) + 1;
+            this.familyEmptySyncs.set(sessionID, emptySyncs);
+            if (emptySyncs >= 2) this.familySynced.add(sessionID);
+            return;
+          }
+          this.familyEmptySyncs.delete(sessionID);
           this.familySynced.add(sessionID);
           this.dependencies.refresh();
         })
@@ -141,6 +149,7 @@ export class StatuslineEvents {
     for (const timer of this.familyRetry.values()) clearTimeout(timer);
     this.familyRetry.clear();
     this.familyRetryAttempts.clear();
+    this.familyEmptySyncs.clear();
     this.sessionVersions.clear();
     if (this.timer) clearTimeout(this.timer);
     this.timer = undefined;
