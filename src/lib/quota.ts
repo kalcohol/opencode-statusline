@@ -181,7 +181,8 @@ async function loadBuiltinGoReport(
 
 async function loadCredentials(context: Context): Promise<readonly CredentialEntry[]> {
   try {
-    return await withTimeout(context.client.credential.list(), "Credential list request");
+    const entries = await withTimeout(context.client.credential.list(), "Credential list request");
+    return Array.isArray(entries) ? entries : [];
   } catch {
     return [];
   }
