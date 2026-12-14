@@ -26,6 +26,7 @@ type GenerationSample = {
 
 type TurnSamples = {
   startMs: number;
+  endMs: number;
   samples: GenerationSample[];
 };
 
@@ -274,6 +275,7 @@ function currentTurnSamples(
 
   return {
     startMs: start >= 0 ? messages[start].time.created : Math.min(...samples.map((sample) => sample.start)),
+    endMs: Math.max(...steps.map((step) => step.time.completed ?? step.time.streamed ?? step.time.created)),
     samples
   };
 }
@@ -307,9 +309,7 @@ export function familyGenerationMetrics(input: {
   const parent = currentTurnSamples(input.parentMessages, input.parentBoundary);
   if (!parent) return undefined;
   const now = input.now ?? Date.now();
-  const windowEnd = input.parentRunning
-    ? now
-    : Math.max(...parent.samples.map((sample) => sample.end));
+  const windowEnd = input.parentRunning ? now : parent.endMs;
   const samples = [...parent.samples];
 
   for (const child of input.children) {

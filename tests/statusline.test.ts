@@ -253,6 +253,28 @@ describe("statusline snapshot rendering", () => {
     ).toBeUndefined();
   });
 
+  it("includes subagents that run during the parent tool-settlement window", () => {
+    const user = (id: string, created: number) =>
+      ({ id, type: "user", time: { created } }) as unknown as SessionMessageInfo;
+    const parentMessages = [
+      user("parent-user", 0),
+      assistant({ id: "parent-assistant", created: 0, streamed: 1_000, completed: 5_000, tokens: tokens(100, 100, 0) })
+    ];
+    const childMessages = [
+      user("child-user", 1_500),
+      assistant({ id: "child-assistant", created: 1_500, streamed: 3_500, completed: 3_600, tokens: tokens(100, 400, 0) })
+    ];
+
+    expect(
+      familyGenerationMetrics({
+        parentMessages,
+        children: [{ messages: childMessages }],
+        parentRunning: false,
+        now: 10_000
+      })?.tokensPerSecond
+    ).toBeCloseTo(500 / 3, 2);
+  });
+
   it("excludes child turns from before the parent turn", () => {
     const user = (id: string, created: number) =>
       ({ id, type: "user", time: { created } }) as unknown as SessionMessageInfo;

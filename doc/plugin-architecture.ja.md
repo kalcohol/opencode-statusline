@@ -129,7 +129,7 @@ tokensPerSecond = sum(output + reasoning) / sum(streamed - created)
 
 V2 の `streamed` は provider response body の終了時刻であり、初回 token 時刻ではないため TTFT は表示しません。
 
-`family_generation` はデフォルト無効です。現在 session と subagent の `[created, streamed]` 区間を wall-clock union し、`sum(output + reasoning) / union` で family throughput を計算します。並行 subagent の重複時間は 1 回だけ数えます。メッセージ未同期や turn 归属が不明な場合は省略します。
+`family_generation` はデフォルト無効です。現在 session と subagent の `[created, streamed]` 区間を wall-clock union し、`sum(output + reasoning) / union` で family throughput を計算します。並行 subagent の重複時間は 1 回だけ数えます。subagent の対象区間は parent turn の `completed`（running 中は now）までなので、parent の tool settlement 中に走る subagent も含まれます。メッセージ未同期や turn 归属が不明な場合は省略します。
 
 ## コマンド
 
