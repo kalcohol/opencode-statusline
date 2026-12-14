@@ -52,7 +52,7 @@ export async function fetchSessionMessages(
       const data = Array.isArray(response?.data) ? response.data : [];
       collected.push(...data);
       cursor = response?.cursor?.next ?? undefined;
-      if (!cursor || data.length < SESSION_MESSAGES_PAGE_SIZE) break;
+      if (!cursor || data.length === 0) break;
     }
     return collected.reverse().map((message) =>
       message.type === "assistant" ? ({ ...message, content: [] } as SessionMessageInfo) : message

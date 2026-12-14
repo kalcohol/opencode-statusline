@@ -287,12 +287,8 @@ export function Statusline(props: {
   });
 
   const refreshChildMessage = (sessionID: string) => {
-    if (
-      sessionID !== props.sessionID &&
-      !sessions().some((item) => item.id === sessionID)
-    ) {
-      return;
-    }
+    if (sessionID === props.sessionID) return;
+    if (!sessions().some((item) => item.id === sessionID)) return;
     void syncChildMessages(sessionID).catch(() => undefined);
   };
 

@@ -191,6 +191,20 @@ describe("V2 TUI setup", () => {
     expect(state().fields).toEqual(["branch"]);
   });
 
+  it("treats separator-only /statusline arguments as no arguments", async () => {
+    const { context, layers } = mockContext({ version: 2, fields: ["branch"] });
+    await plugin.setup(context as never);
+    const command = layers[0]?.commands?.find(
+      (entry) => entry.id === "opencode-statusline.configure"
+    );
+
+    command?.run(",");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(context.ui.dialog.select).toHaveBeenCalledTimes(1);
+    expect(context.ui.toast.show).not.toHaveBeenCalled();
+  });
+
   it("persists default settings once on a fresh launch without legacy state", async () => {
     const previous = process.env.OPENCODE_STATUSLINE_CONFIG;
     process.env.OPENCODE_STATUSLINE_CONFIG = path.join(tmpdir(), "missing-statusline-legacy.json");
