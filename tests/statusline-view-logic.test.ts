@@ -150,7 +150,7 @@ describe("statusline view logic", () => {
   });
 
   it("targets new descendants and those with a changed revision", () => {
-    const synced = new Map<string, string>();
+    const synced = new Map<string, { id: string; revision?: string }>();
 
     expect(
       familySyncTargets({
@@ -160,8 +160,8 @@ describe("statusline view logic", () => {
       })
     ).toEqual([{ id: "child" }, { id: "grandchild" }]);
 
-    synced.set("child", "");
-    synced.set("grandchild", "old");
+    synced.set("child", { id: "child" });
+    synced.set("grandchild", { id: "grandchild", revision: "old" });
     expect(
       familySyncTargets({
         sessions: [...subtree.slice(0, 2), { id: "grandchild", revision: "new" }],

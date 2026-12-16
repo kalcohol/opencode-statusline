@@ -1,7 +1,7 @@
 import type { SessionMessageInfo } from "@opencode/client";
 import { generationMetrics, generationMetricsAfter } from "./statusline.js";
 import { SubagentBadgeTracker } from "./subagent-badge.js";
-import { familySyncTargets, isSubtreeSession, type SessionIdentity } from "./statusline-view-logic.js";
+import { familySyncTargets, isSubtreeSession, matchesUsage, type SessionIdentity } from "./statusline-view-logic.js";
 
 export type BadgeState = {
   count: number;
@@ -13,6 +13,7 @@ export type StatuslineEventsDependencies = {
   subtree: () => readonly SessionIdentity[];
   messages: (sessionID: string) => readonly SessionMessageInfo[];
   syncMessages: (sessionID: string) => Promise<void>;
+  awaitingUsage?: (sessionID: string) => boolean;
   clearQuotaCaches: () => void;
   resetQuota: () => void;
   refresh: () => void;
@@ -21,7 +22,7 @@ export type StatuslineEventsDependencies = {
 
 export class StatuslineEvents {
   private readonly tracker = new SubagentBadgeTracker();
-  private readonly familySynced = new Map<string, string>();
+  private readonly familySynced = new Map<string, SessionIdentity>();
   private readonly familyRetry = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly familyRetryAttempts = new Map<string, number>();
   private readonly familyEmptySyncs = new Map<string, number>();
@@ -109,12 +110,17 @@ export class StatuslineEvents {
       currentSessionID: this.dependencies.currentSessionID(),
       synced: this.familySynced
     });
-    for (const { id, revision = "" } of targets) {
+    for (const target of targets) {
+      const { id, revision, usage } = target;
       this.clearFamilyRetry(id);
-      this.familySynced.set(id, revision);
+      const previous = this.familySynced.get(id);
+      this.familySynced.set(id, target);
       const current = () => !this.disposed && lifecycle === this.lifecycle &&
-        this.familySynced.get(id) === revision;
-      void this.dependencies.syncMessages(id)
+        this.familySynced.get(id) === target;
+      // Native hosts can deliver the cumulative usage snapshot just before
+      // the corresponding step. Give that event a chance to satisfy the read.
+      const usageOnly = usage && previous && previous.revision === revision;
+      const sync = () => this.dependencies.syncMessages(id)
         .then(() => {
           if (!current()) return;
           this.familyRetryAttempts.delete(id);
@@ -131,6 +137,17 @@ export class StatuslineEvents {
           this.familySynced.delete(id);
           this.scheduleFamilyRetry(id, lifecycle);
         });
+      if (usageOnly) {
+        if (matchesUsage(this.dependencies.messages(id), usage)) continue;
+        if (this.dependencies.awaitingUsage?.(id)) {
+          this.familyRetry.set(id, setTimeout(() => {
+            this.familyRetry.delete(id);
+            if (current() && !matchesUsage(this.dependencies.messages(id), usage)) void sync();
+          }, 100));
+          continue;
+        }
+      }
+      void sync();
     }
   }
 

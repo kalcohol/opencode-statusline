@@ -101,9 +101,11 @@ repo | branch | git_diff_stats | quota_5h | quota_weekly | provider_balance
 
 内置 footer 已经显示 context/cost/subagent 时，再启用重复字段会出现两份数字；这些字段仍保留为可选。
 
-`generation_metrics` 显示主 Agent 本轮的平均生成速度 `gen`。计入输出和推理 token，只统计实际生成时间。OpenCode 2.5+ 提供 `firstToken` 时排除首 token 等待时间，旧记录回退到 `created`。
+`generation_metrics` 显示主 Agent 的近期生成速度 `gen`。本轮每个 Agent 独立取最近 3 个有效步骤，将输出和推理 token 总数除以实际生成时间。OpenCode 2.5+ 提供 `firstToken` 时排除首 token 等待时间，旧记录回退到 `created`。
 
-`family_generation` 默认关闭。`all gen` 等于 `gen` 加上本轮每个子 Agent 的平均速度。串行和并行都按速度相加，同一子 Agent 多次执行只算一个平均值。子任务回报唤醒主 Agent 时继续累计，下一次用户输入时重新计算。
+`family_generation` 默认关闭。`all gen` 等于 `gen` 加上本轮每个子 Agent 的近期速度，先相加再取舍。串行和并行都计入，同一子 Agent 只加一次。子任务完成或回报唤醒主 Agent 后保留其贡献，下一次用户输入时重置。
+
+`all gen 160+ tok/s` 表示已知速度之和，还有子会话在加载。`~` 表示包含流式估算，当前步骤占用一个样本，实际用量返回后替换估算值。若宿主不提供增量数据，可能要等到正文可读、片段结束或步骤结算才更新。
 
 ## 支持的 Providers
 

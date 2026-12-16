@@ -97,9 +97,11 @@ repo | branch | git_diff_stats | quota_5h | quota_weekly | provider_balance
 
 Duplicate fields remain available but are omitted from defaults.
 
-`generation_metrics` shows the main agent's average generation speed (`gen`) for the current request. It counts output and reasoning tokens over active generation time. OpenCode 2.5+ records with `firstToken` exclude time to first token. Older records fall back to `created`.
+`generation_metrics` shows the main agent's recent generation speed (`gen`). Each agent uses its last three valid steps in the request, dividing total output and reasoning tokens by active generation time. OpenCode 2.5+ records with `firstToken` exclude time to first token. Older records fall back to `created`.
 
-`family_generation` is off by default. `all gen` adds each subagent's average speed to `gen`, whether they run in sequence or in parallel. Multiple runs of the same subagent contribute one average. A subagent report waking an idle parent continues the request. The next user input resets both rates.
+`family_generation` is off by default. `all gen` adds each subagent's recent rate to `gen` before rounding. Sequential and parallel agents count once each, including completed agents. Subagent reports continue the request. The next user input resets both rates.
+
+`all gen 160+ tok/s` is the known sum while another child is loading. `~` marks a streaming estimate. The active step occupies one of the three slots; actual usage replaces the estimate when available. Hosts without streaming deltas may not update until text is readable, a fragment ends, or the step settles.
 
 ## Providers
 

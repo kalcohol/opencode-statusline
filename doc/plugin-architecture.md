@@ -126,18 +126,22 @@ repo | branch | git_diff_stats | quota_5h | quota_weekly | provider_balance
 
 context/cost/subagent/agent status 等字段仍可选，但默认关闭，避免和内置 footer 重复。
 
-`generation_metrics` 显示主 Agent 本轮的平均生成速度 `gen`。计入输出和推理 token，只统计实际生成时间。OpenCode 2.5+ 提供 `firstToken` 时排除首 token 等待时间，旧记录回退到 `created`。
+`generation_metrics` 显示主 Agent 的近期生成速度 `gen`。本轮每个 Agent 独立取最近 3 个有效步骤，将输出和推理 token 总数除以实际生成时间。OpenCode 2.5+ 提供 `firstToken` 时排除首 token 等待时间，旧记录回退到 `created`。
 
-`family_generation` 默认关闭。`all gen` 等于 `gen` 加上本轮每个子 Agent 的平均速度。串行和并行都按速度相加，同一子 Agent 多次执行只算一个平均值。子任务回报唤醒主 Agent 时继续累计，下一次用户输入时重新计算。
+`family_generation` 默认关闭。`all gen` 等于 `gen` 加上本轮每个子 Agent 的近期速度，先相加再取舍。串行和并行都计入，同一子 Agent 只加一次。子任务完成或回报唤醒主 Agent 后保留其贡献，下一次用户输入时重置。
 
-每个 Agent 分别合并重叠生成区间，时间戳单位为毫秒。子任务统计到主 Agent 完成工具调用或收到回报时，运行中统计到当前时间。本轮创建的后台任务即使晚于主 Agent 结束，也计入首次执行。
+`all gen 160+ tok/s` 表示已知速度之和，还有子会话在加载。`~` 表示包含流式估算，当前步骤占用一个样本，实际用量返回后替换估算值。若宿主不提供增量数据，可能要等到正文可读、片段结束或步骤结算才更新。
+
+增量事件只累计字符权重，每 250 ms 合并刷新。片段结束时用完整片段替换其增量；近似按 4 个 ASCII 字符或 1 个非 ASCII 字符计 1 token。正文开始 1.5 秒后仍无增量时，每步最多补读一次最新消息。估算值不写入用量或历史记录。
+
+每个 Agent 分别合并重叠生成区间，时间戳单位为毫秒。本轮创建或重新分配的子任务会统计到任务结束，即使主 Agent 已空闲。已知属于前一轮的后台任务不计入。
 
 ```text
 activeMs = duration(union([firstToken ?? created, streamed]))
 tokensPerSecond = 1000 * sum(output + reasoning) / activeMs
 ```
 
-主会话在本轮输入之前截断时按需补读。子会话按用量、状态和回报变化增量更新，合并同一会话的并发请求。读不到本轮起点时暂不显示速度。
+插件按消息 ID 合并步骤事件、界面缓存和分页记录。子会话用量与已有记录一致时跳过重复读取，状态改变、收到回报或缺少步骤时再补读。读不到本轮起点时暂不显示速度。
 
 ## 命令
 

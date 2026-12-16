@@ -243,6 +243,48 @@ describe("statusline snapshot rendering", () => {
     expect(familyGenerationMetrics({ parentMessages, children: [] })?.tokensPerSecond).toBe(100);
   });
 
+  it("rolls the last three steps independently per agent and weights their active durations", () => {
+    const input: SessionMessageInfo = { id: "q", type: "user", text: "", time: { created: 0 } };
+    const history = (values: number[]) => [
+      input,
+      ...values.map((output, index) => assistant({
+        id: "step-" + index, created: index * 3000, streamed: index * 3000 + (index === 2 ? 2000 : 1000),
+        completed: index * 3000 + 2500, tokens: tokens(0, output)
+      }))
+    ];
+    const parentMessages = history([900, 100, 200, 100]);
+    const children = [
+      { messages: history([1000, 2000, 120, 30, 50]) },
+      { messages: history([20]) }
+    ];
+    expect(generationMetrics(parentMessages)).toEqual({ tokensPerSecond: 100 });
+    expect(familyGenerationMetrics({ parentMessages, children })).toEqual({ tokensPerSecond: 170 });
+    const parentLive = {
+      id: "active", created: 12000, sample: { start: 12000, end: 13000, tokens: 300, estimated: true }
+    };
+    expect(generationMetrics(parentMessages, undefined, parentLive))
+      .toEqual({ tokensPerSecond: 150, estimated: true });
+    expect(familyGenerationMetrics({ parentMessages, parentLive, children }))
+      .toEqual({ tokensPerSecond: 220, estimated: true });
+  });
+
+  it("excludes old previews on new input but keeps the live main rate across subagent reports", () => {
+    const parentMessages: SessionMessageInfo[] = [
+      { id: "prompt", type: "user", text: "", time: { created: 100 } },
+      { id: "wake", type: "synthetic", text: "", time: { created: 1300 },
+        metadata: { source: "subagent", childID: "sub" } }
+    ];
+    const parentLive = {
+      id: "working", created: 200, sample: { start: 500, end: 1500, tokens: 50, estimated: true }
+    };
+    const children = [{ messages: [], live: { ...parentLive, id: "substep" }, createdAt: 180 }];
+    expect(familyGenerationMetrics({ parentMessages, parentLive, children }))
+      .toEqual({ tokensPerSecond: 100, estimated: true });
+    parentMessages.push({ id: "next", type: "user", text: "", time: { created: 1600 } });
+    expect(familyGenerationMetrics({ parentMessages, parentLive, children })).toBeUndefined();
+    expect(generationMetrics(parentMessages, undefined, parentLive)).toBeUndefined();
+  });
+
   it("uses the last completed turn when idle markers trail the parent history", () => {
     const user = (id: string, created: number) =>
       ({ id, type: "user", time: { created } }) as unknown as SessionMessageInfo;
@@ -470,7 +512,7 @@ describe("statusline snapshot rendering", () => {
     ).toBeCloseTo(100 + 150, 2);
   });
 
-  it("keeps in-window samples from a later turn that straddles the parent end", () => {
+  it("counts a resumed task started within the request through its own completion", () => {
     const user = (id: string, created: number) =>
       ({ id, type: "user", time: { created } }) as unknown as SessionMessageInfo;
     const idle = (id: string, created: number) =>
@@ -494,7 +536,32 @@ describe("statusline snapshot rendering", () => {
         parentRunning: false,
         now: 10_000
       })?.tokensPerSecond
-    ).toBeCloseTo(100 + 320 / 2.1, 2);
+    ).toBeCloseTo(100 + 500 / 3, 2);
+  });
+
+  it("includes a reused agent's late steps before its report arrives but not a subsequent task", () => {
+    const user = (id: string, created: number): SessionMessageInfo =>
+      ({ id, type: "user", time: { created }, text: "" });
+    const idle = (id: string, created: number): SessionMessageInfo =>
+      ({ id, type: "idle", time: { created }, outcome: "succeeded" });
+    const parentMessages = [
+      user("prompt", 1000),
+      assistant({ created: 1100, streamed: 2100, completed: 2200, tokens: tokens(0, 100) }),
+      idle("waiting", 2300)
+    ];
+    const messages = [
+      user("old", 10),
+      assistant({ id: "old-step", created: 100, streamed: 600, completed: 650, tokens: tokens(0, 900) }),
+      idle("done", 700),
+      user("task", 2000),
+      assistant({ id: "late", created: 3000, streamed: 4000, completed: 4100, tokens: tokens(0, 60) }),
+      idle("done2", 4200),
+      user("unrelated", 5000),
+      assistant({ id: "other", created: 5100, streamed: 6100, completed: 6200, tokens: tokens(0, 900) })
+    ];
+    expect(familyGenerationMetrics({
+      parentMessages, children: [{ createdAt: 10, messages }]
+    })?.tokensPerSecond).toBe(160);
   });
 
   it("counts only the spawned turn of a background child, not later turns", () => {
@@ -547,7 +614,7 @@ describe("statusline snapshot rendering", () => {
     ).toBeCloseTo(20, 2);
   });
 
-  it("does not attribute later child turns when the spawned turn start is truncated", () => {
+  it("counts an in-window child step before its input loads without including a later task", () => {
     const user = (id: string, created: number) =>
       ({ id, type: "user", time: { created } }) as unknown as SessionMessageInfo;
     const idle = (id: string, created: number) =>
@@ -570,7 +637,22 @@ describe("statusline snapshot rendering", () => {
         parentRunning: false,
         now: 10_000
       })?.tokensPerSecond
-    ).toBeCloseTo(200, 2);
+    ).toBeCloseTo(400, 2);
+  });
+
+  it("does not carry the previous request's background task into the next input", () => {
+    const prompt = (id: string, created: number): SessionMessageInfo =>
+      ({ id, type: "user", text: "", time: { created } });
+    const parentMessages = [
+      prompt("new", 2000),
+      assistant({ id: "answer", created: 2100, streamed: 3100, completed: 3200, tokens: tokens(0, 100) })
+    ];
+    const messages = [
+      prompt("previous-task", 100),
+      assistant({ id: "late", created: 1800, streamed: 2800, completed: 2900, tokens: tokens(0, 900) })
+    ];
+    expect(familyGenerationMetrics({ parentMessages, children: [{ messages, createdAt: 50 }] })
+      ?.tokensPerSecond).toBe(100);
   });
 
   it("excludes child turns from before the parent turn", () => {
@@ -813,6 +895,17 @@ describe("statusline snapshot rendering", () => {
 
     expect(snapshot.contextUsed).toBe(1100);
     expect(snapshot.contextLimit).toBeUndefined();
+  });
+
+  it("keeps tenths visible at high speeds and sums unrounded agent rates", () => {
+    const parentMessages = [assistant({ created: 0, streamed: 3000, tokens: tokens(0, 901) })];
+    const child = [assistant({ created: 0, streamed: 3000, tokens: tokens(0, 2101) })];
+    const snapshot = buildStatuslineSnapshot({
+      messages: parentMessages, models: [], sessions: [],
+      familyGeneration: familyGenerationMetrics({ parentMessages, children: [{ messages: child }] })
+    });
+    expect(renderStatuslineParts(snapshot, ["generation_metrics", "family_generation"])
+      .map((part) => part.text)).toEqual(["gen 300.3 tok/s", "all gen 1000.7 tok/s"]);
   });
 
   it("renders family generation speed", () => {

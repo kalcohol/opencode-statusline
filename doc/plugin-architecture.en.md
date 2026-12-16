@@ -126,18 +126,22 @@ repo | branch | git_diff_stats | quota_5h | quota_weekly | provider_balance
 
 Context/cost/subagent/agent status remain available but are not default, to avoid duplicate numbers.
 
-`generation_metrics` shows the main agent's average generation speed (`gen`) for the current request. It counts output and reasoning tokens over active generation time. OpenCode 2.5+ records with `firstToken` exclude time to first token. Older records fall back to `created`.
+`generation_metrics` shows the main agent's recent generation speed (`gen`). Each agent uses its last three valid steps in the request, dividing total output and reasoning tokens by active generation time. OpenCode 2.5+ records with `firstToken` exclude time to first token. Older records fall back to `created`.
 
-`family_generation` is off by default. `all gen` adds each subagent's average speed to `gen`, whether they run in sequence or in parallel. Multiple runs of the same subagent contribute one average. A subagent report waking an idle parent continues the request. The next user input resets both rates.
+`family_generation` is off by default. `all gen` adds each subagent's recent rate to `gen` before rounding. Sequential and parallel agents count once each, including completed agents. Subagent reports continue the request. The next user input resets both rates.
 
-Merge overlapping intervals per agent. Timestamps are in milliseconds. Include child work through the parent's tool completion or latest report, or through now while running. Include the first execution of a background child created during the request even if it finishes after the parent.
+`all gen 160+ tok/s` is the known sum while another child is loading. `~` marks a streaming estimate. The active step occupies one of the three slots; actual usage replaces the estimate when available. Hosts without streaming deltas may not update until text is readable, a fragment ends, or the step settles.
+
+Delta events accumulate character weights and refresh in 250 ms batches. Final fragments replace their deltas. The estimate counts roughly four ASCII characters or one non-ASCII character per token. If text has no deltas after 1.5 seconds, read only the latest message at most once per step. Never write estimates to usage or history.
+
+Merge overlapping intervals per agent, using millisecond timestamps. Include tasks started or resumed during the request through completion, even after the parent goes idle. Exclude background work known to belong to a previous request.
 
 ```text
 activeMs = duration(union([firstToken ?? created, streamed]))
 tokensPerSecond = 1000 * sum(output + reasoning) / activeMs
 ```
 
-Fetch older pages when the current request's input is missing. Refresh child transcripts incrementally when usage, status or reports change, coalescing concurrent reads per session. Hide rates until the request boundary is known.
+Merge step events, the host store and paginated history by message ID. Skip redundant reads when cumulative child usage matches. Fetch missing steps and refresh on status changes or reports. Hide rates until the request boundary is known.
 
 ## Commands
 

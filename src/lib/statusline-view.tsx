@@ -1,7 +1,9 @@
 /** @jsxImportSource @opentui/solid */
-import type { SessionInfo, SessionMessageInfo } from "@opencode/client";
+import type {
+  SessionInfo, SessionMessageInfo, SessionStepEnded, SessionStepFailed, SessionTextStarted
+} from "@opencode/client";
 import type { Context } from "@opencode/plugin/tui/context";
-import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
+import { For, Show, batch, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import type { UsageReport } from "./providers.js";
 import {
   buildStatuslineSnapshot,
@@ -18,7 +20,9 @@ import {
 import type { StatuslineFieldID } from "./statusline-config.js";
 import { clearQuotaCaches, loadQuotaReport } from "./quota.js";
 import { StatuslineEvents } from "./statusline-events.js";
-import { fetchSessionMessages, selectSessionMessages } from "./statusline-view-logic.js";
+import {
+  fetchSessionMessages, hasSettledStep, selectSessionMessages, StepTimings, type StepFragment
+} from "./statusline-view-logic.js";
 
 const QUOTA_FIELDS: readonly StatuslineFieldID[] = ["quota_5h", "quota_weekly", "provider_balance"];
 
@@ -97,15 +101,77 @@ export function Statusline(props: {
   const [fetchedMessages, setFetchedMessages] = createSignal<
     Record<string, readonly SessionMessageInfo[]>
   >({});
+  const timings = new StepTimings();
+  const [live, setLive] = createSignal(timings.snapshot());
+  const [newChildren, setNewChildren] = createSignal(new Map<string, number>());
+  const probes = new Map<string, { timer: ReturnType<typeof setTimeout>; controller: AbortController }>();
+  const cancelProbe = (id: string) => {
+    const probe = probes.get(id);
+    if (!probe) return;
+    clearTimeout(probe.timer);
+    probe.controller.abort();
+    probes.delete(id);
+  };
+  const cancelProbes = () => {
+    for (const id of probes.keys()) cancelProbe(id);
+  };
+  let previewTimer: ReturnType<typeof setTimeout> | undefined;
+  const publishLive = () => {
+    clearTimeout(previewTimer);
+    previewTimer = undefined;
+    setLive(timings.snapshot());
+  };
+  const clearLive = (id?: string) => {
+    if (id) cancelProbe(id);
+    else cancelProbes();
+    timings.clear(id);
+    if (!id || live().has(id)) publishLive();
+  };
+  const onFragment = (event: StepFragment) => {
+    if (!timings.fragment(event)) return;
+    if (event.type.startsWith("session.text.")) cancelProbe(event.data.sessionID);
+    if (previewTimer !== undefined) return;
+    previewTimer = setTimeout(publishLive, 250);
+  };
+  const onTextStarted = (event: SessionTextStarted) => {
+    const { sessionID, assistantMessageID } = event.data;
+    if (live().get(sessionID)?.id !== assistantMessageID || probes.has(sessionID)) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      const timeout = setTimeout(() => controller.abort(), 3000);
+      void timings.probeText(event, async () => {
+        const result = await props.context.client.message.list(
+          { sessionID, order: "desc", limit: 1 }, { signal: controller.signal }
+        );
+        if (!controller.signal.aborted) return result.data[0];
+      }).then((changed) => {
+        if (changed && !controller.signal.aborted) publishLive();
+      }).catch(() => undefined).finally(() => {
+        clearTimeout(timeout);
+        if (probes.get(sessionID)?.controller === controller) probes.delete(sessionID);
+      });
+    }, 1500);
+    probes.set(sessionID, { timer, controller });
+  };
+  const [settled, setSettled] = createSignal<Record<string, readonly SessionMessageInfo[]>>({});
   const pending = new Map<string, { controller: AbortController; again: boolean; done: Promise<void> }>();
 
   const session = createMemo(() => props.context.data.session.get(props.sessionID));
   const messagesFor = (sessionID: string): readonly SessionMessageInfo[] => {
     const fromStore = props.context.data.session.message.list(sessionID);
-    return selectSessionMessages(fromStore, fetchedMessages()[sessionID]);
+    return selectSessionMessages(
+      selectSessionMessages(fromStore, fetchedMessages()[sessionID]), settled()[sessionID]
+    );
   };
   const messages = createMemo(() => messagesFor(props.sessionID));
   const dropFetchedMessages = (sessionID: string) => {
+    clearLive(sessionID);
+    setSettled((previous) => {
+      if (!(sessionID in previous)) return previous;
+      const next = { ...previous };
+      delete next[sessionID];
+      return next;
+    });
     setFetchedMessages((previous) => {
       if (!(sessionID in previous)) return previous;
       const next = { ...previous };
@@ -121,7 +187,19 @@ export function Statusline(props: {
         currentTurnOnly: current && !session()?.revert,
         signal
       });
-      if (!signal.aborted) setFetchedMessages((previous) => ({ ...previous, [sessionID]: data }));
+      if (signal.aborted) return;
+      batch(() => {
+        setFetchedMessages((previous) => ({ ...previous, [sessionID]: data }));
+        // Retire only events the page has caught up with. A request issued
+        // before step.ended can still return an unfinished assistant.
+        setSettled((previous) => {
+          const live = previous[sessionID];
+          if (!live?.length) return previous;
+          const byId = new Map(data.map((message) => [message.id, message]));
+          const remaining = live.filter((m) => m.type === "assistant" && !hasSettledStep(byId.get(m.id), m));
+          return { ...previous, [sessionID]: remaining };
+        });
+      });
     } catch (error) {
       if (signal.aborted) return;
       await props.context.data.session.message.sync(sessionID);
@@ -251,23 +329,36 @@ export function Statusline(props: {
       const status = props.context.data.session.status(id);
       if (!report && status !== "running" && Math.max(created, updated, idle ?? 0) < startMs) return [];
       // Unfollowed children may publish usage or a report without any step events.
-      const revision = [item.tokens.output, item.tokens.reasoning, idle, status, report].join(":");
-      return [{ id, revision, createdAt: created, boundary: item.revert?.messageID }];
+      const usage = { output: item.tokens.output, reasoning: item.tokens.reasoning };
+      const revision = [idle, status, report].join(":");
+      return [{ id, revision, usage, createdAt: created, boundary: item.revert?.messageID }];
     });
+  });
+  // Keep transcript merging and host reads out of the delta refresh path.
+  const familyTranscripts = createMemo(() => {
+    if (!wantFamily() || needsHistory()) return [];
+    const children = turnChildren().map(({ id, createdAt, boundary }) =>
+      ({ id, createdAt, boundary, messages: messagesFor(id) }));
+    const start = messages()[turn().start].time.created;
+    for (const [id, createdAt] of newChildren()) {
+      if (createdAt < start || children.some((child) => child.id === id)) continue;
+      children.push({ id, createdAt, boundary: undefined, messages: messagesFor(id) });
+    }
+    return children;
   });
   const familyGeneration = createMemo(() => {
     if (!wantFamily() || needsHistory()) return undefined;
-    const children = turnChildren().map((item) => ({ ...item, messages: messagesFor(item.id) }));
-    // Avoid briefly presenting the parent rate as the sum on a cold start.
-    if (children.some(({ id, messages }) => !fetchedMessages()[id] && !messages.length)) {
-      return undefined;
-    }
-    return familyGenerationMetrics({
+    const children = familyTranscripts().map((item) => ({ ...item, live: live().get(item.id) }));
+    const rate = familyGenerationMetrics({
       parentMessages: messages(),
       parentBoundary: session()?.revert?.messageID,
+      parentLive: live().get(props.sessionID),
       parentRunning: props.context.data.session.status(props.sessionID) === "running",
       children
     });
+    const loading = children.some(({ id, messages, live }) =>
+      !fetchedMessages()[id] && !messages.length && !live?.sample);
+    return rate && loading ? { ...rate, partial: true } : rate;
   });
   const visibleGitDiff = createMemo(() => {
     const value = gitDiff();
@@ -285,6 +376,7 @@ export function Statusline(props: {
     subtree: () => sessions(),
     messages: (sessionID) => messagesFor(sessionID),
     syncMessages,
+    awaitingUsage: (id) => timings.awaitingUsage(id),
     clearQuotaCaches,
     resetQuota: () => {
       quotaVersion += 1;
@@ -301,6 +393,9 @@ export function Statusline(props: {
     if (sessionID === activeSessionID) return;
     activeSessionID = sessionID;
     requestedReports.clear();
+    clearLive();
+    setNewChildren(new Map());
+    setSettled({});
     cancelFetches();
     setFetchedMessages({});
     events.resetSession();
@@ -311,8 +406,16 @@ export function Statusline(props: {
       events.resetFamilySync();
       return;
     }
+    const pendingChildren = newChildren();
+    if (pendingChildren.size) {
+      const registered = new Set(sessions().map((item) => item.id));
+      const start = needsHistory() ? 0 : messages()[turn().start].time.created;
+      const remaining = new Map([...pendingChildren].filter(([id, created]) =>
+        !registered.has(id) && created >= start));
+      if (remaining.size !== pendingChildren.size) setNewChildren(remaining);
+    }
     // A report can arrive before session.created. Ask the host to register
-    // the child; only descendants confirmed by sessionSubtree are counted.
+    // the child; a report alone does not prove membership of this subtree.
     for (const [id, report] of reports()) {
       if (props.context.data.session.get(id) || requestedReports.get(id) === report) continue;
       requestedReports.set(id, report);
@@ -406,28 +509,92 @@ export function Statusline(props: {
     if (props.fields.includes("family_generation")) refreshChildMessage(event.data.sessionID);
   };
   const onSucceeded = (event: { data: { sessionID: string } }) => {
+    clearLive(event.data.sessionID);
     events.success(event.data.sessionID);
   };
   const onFailed = (event: { data: { sessionID: string } }) => {
+    clearLive(event.data.sessionID);
     events.fail(event.data.sessionID);
   };
-  const onStepFinished = (event: { data: { sessionID: string } }) => {
-    if (props.fields.includes("family_generation")) refreshChildMessage(event.data.sessionID);
-  };
+  const trackStep = (id: string) => id === props.sessionID
+    ? wantGeneration()
+    : wantFamily() && (newChildren().has(id) || sessions().some((item) => item.id === id));
+  const onStepFinished = (event: SessionStepEnded | SessionStepFailed) => batch(() => {
+    const { sessionID, assistantMessageID } = event.data;
+    if (!trackStep(sessionID)) return;
+    if (live().get(sessionID)?.id === assistantMessageID) cancelProbe(sessionID);
+    const stored = messagesFor(sessionID).findLast((message) => message.id === assistantMessageID);
+    const step = timings.finish(event, stored);
+    publishLive();
+    if (!step) {
+      if (sessionID !== props.sessionID || event.data.tokens) {
+        void syncMessages(sessionID).catch(() => undefined);
+      }
+      return;
+    }
+    if (hasSettledStep(stored, step)) return;
+    setSettled((previous) => ({
+      ...previous,
+      [sessionID]: selectSessionMessages([step], previous[sessionID]).slice(-1000)
+    }));
+  });
   const onRevert = (event: { data: { sessionID: string } }) => {
     invalidateSessionMessages(event.data.sessionID, true);
   };
   const onDeleted = (event: { data: { sessionID: string } }) => {
+    const id = event.data.sessionID;
+    if (newChildren().has(id)) {
+      const next = new Map(newChildren());
+      next.delete(id);
+      setNewChildren(next);
+    }
     invalidateSessionMessages(event.data.sessionID, false);
   };
   const onCredential = () => {
     events.credentialChanged();
   };
+  // first-token was added in 2.5. Its payload matches step.streamed; older
+  // clients simply never emit it and use the request start time instead.
+  const firstTokenEvent = "session.step.first-token" as "session.step.streamed";
+  createEffect(() => {
+    if (!wantGeneration()) {
+      clearLive();
+      return;
+    }
+    const off = [
+      props.context.data.on("session.text.started", onTextStarted),
+      props.context.data.on("session.text.delta", onFragment),
+      props.context.data.on("session.text.ended", onFragment),
+      props.context.data.on("session.reasoning.delta", onFragment),
+      props.context.data.on("session.reasoning.ended", onFragment),
+      props.context.data.on("session.tool.input.delta", onFragment),
+      props.context.data.on("session.tool.input.ended", onFragment)
+    ];
+    onCleanup(() => off.forEach((stop) => stop()));
+  });
   const unsubscribers = [
+    props.context.data.on("session.created", ({ data, created }) => {
+      // This event can precede registration in data.session.family/get.
+      if (!wantFamily() || !data.parentID || !trackStep(data.parentID) || trackStep(data.sessionID)) return;
+      setNewChildren((prev) => new Map(prev).set(data.sessionID, created));
+    }),
     props.context.data.on("session.execution.started", onExecutionStarted),
     props.context.data.on("session.execution.succeeded", onSucceeded),
     props.context.data.on("session.execution.failed", onFailed),
     props.context.data.on("session.execution.interrupted", onFailed),
+    props.context.data.on("session.step.started", (event) => {
+      if (!trackStep(event.data.sessionID)) return;
+      cancelProbe(event.data.sessionID);
+      timings.start(event);
+      publishLive();
+    }),
+    props.context.data.on(firstTokenEvent, (event) => timings.mark(event, "firstToken")),
+    props.context.data.on("session.step.streamed", (event) => {
+      if (!trackStep(event.data.sessionID)) return;
+      cancelProbe(event.data.sessionID);
+      timings.mark(event, "streamed");
+      publishLive();
+    }),
     props.context.data.on("session.step.ended", onStepFinished),
     props.context.data.on("session.step.failed", onStepFinished),
     props.context.data.on("session.revert.cleared", onRevert),
@@ -445,6 +612,8 @@ export function Statusline(props: {
     quotaVersion += 1;
     cancelFetches();
     events.dispose();
+    cancelProbes();
+    clearTimeout(previewTimer);
     clearInterval(refreshInterval);
     for (const unsubscribe of unsubscribers) unsubscribe();
   });
@@ -453,6 +622,7 @@ export function Statusline(props: {
     renderStatuslineParts(
       buildStatuslineSnapshot({
         messages: messages(),
+        live: live().get(props.sessionID),
         generationReady: props.fields.includes("generation_metrics") && !needsHistory(),
         models: models(),
         sessions: sessions(),

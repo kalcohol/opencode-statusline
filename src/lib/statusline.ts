@@ -22,13 +22,25 @@ export type GitDiffStats = {
 
 export type GenerationMetrics = {
   tokensPerSecond?: number;
+  estimated?: boolean;
+  partial?: boolean;
 };
 
 type GenerationSample = {
   start: number;
   end: number;
   tokens: number;
+  estimated?: boolean;
 };
+
+// Never write a provisional token count into a transcript or a usage counter.
+export type LiveStep = {
+  id: string;
+  created: number;
+  sample?: GenerationSample;
+};
+
+const RECENT_STEPS = 3;
 
 type TurnSamples = {
   startMs: number;
@@ -192,18 +204,21 @@ export function generationWindow(
   return { start, limit };
 }
 
-function metricsForSamples(samples: readonly GenerationSample[]): GenerationMetrics | undefined {
+function metricsForSamples(all: readonly GenerationSample[]): GenerationMetrics | undefined {
+  const samples = all.slice(-RECENT_STEPS);
   const tokens = samples.reduce((total, sample) => total + sample.tokens, 0);
   const duration = unionDuration(samples);
   if (tokens <= 0 || duration <= 0) return undefined;
-  return { tokensPerSecond: tokens / (duration / 1000) };
+  const tokensPerSecond = tokens / (duration / 1000);
+  return samples.some((sample) => sample.estimated) ? { tokensPerSecond, estimated: true } : { tokensPerSecond };
 }
 
 export function generationMetrics(
   messages: readonly SessionMessageInfo[],
-  boundary?: string
+  boundary?: string,
+  live?: LiveStep
 ): GenerationMetrics | undefined {
-  const turn = currentTurnSamples(messages, boundary);
+  const turn = currentTurnSamples(messages, boundary, live);
   return turn && metricsForSamples(turn.samples);
 }
 
@@ -218,7 +233,8 @@ export function generationMetricsAfter(
 
 function currentTurnSamples(
   messages: readonly SessionMessageInfo[],
-  boundary?: string
+  boundary?: string,
+  live?: LiveStep
 ): TurnSamples | undefined {
   const { start, limit } = generationWindow(messages, boundary);
   if (limit <= 0) return undefined;
@@ -237,8 +253,28 @@ function currentTurnSamples(
     const sample = sampleForMessage(message);
     if (sample) samples.push(sample);
   }
+  if (live && !boundary && live.created >= (startMs ?? 0) && isCurrentStep(messages, live)) {
+    hasAssistant = true;
+    startMs ??= live.created;
+    endMs = Math.max(endMs, live.sample?.end ?? live.created);
+    if (live.sample) samples.push(live.sample);
+  }
   if (!hasAssistant || startMs === undefined) return undefined;
   return { startMs, endMs, samples };
+}
+
+// A history page or the host can already contain the final usage before the
+// event listener sees step.ended. The exact sample always takes precedence.
+function isCurrentStep(messages: readonly SessionMessageInfo[], live: LiveStep): boolean {
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const row = messages[index];
+    if (row.id === live.id && row.type === "assistant") {
+      return !row.tokens && row.time.completed === undefined;
+    }
+    if (row.time.created <= live.created) break;
+    if (row.type === "assistant" || row.type === "idle" || startsGenerationTurn(row)) return false;
+  }
+  return true;
 }
 
 function sampleForMessage(message: SessionMessageInfo): GenerationSample | undefined {
@@ -275,37 +311,47 @@ function completedSamples(
 
 function childTurnSamples(
   messages: readonly SessionMessageInfo[],
-  boundary?: string
-): { first: GenerationSample[]; later: GenerationSample[] } {
-  const boundaryIndex = boundary ? messages.findIndex((message) => message.id === boundary) : -1;
-  if (boundary && boundaryIndex === -1) return { first: [], later: [] };
-  const limit = boundaryIndex === -1 ? messages.length : boundaryIndex;
-  let started = false;
-  let firstEnded = false;
-  const first: GenerationSample[] = [];
-  const later: GenerationSample[] = [];
+  boundary: string | undefined,
+  createdAt: number | undefined,
+  start: number,
+  end: number,
+  live?: LiveStep
+): GenerationSample[] {
+  const limit = boundary ? messages.findIndex((message) => message.id === boundary) : messages.length;
+  const samples: GenerationSample[] = [];
+  const spawned = createdAt !== undefined && createdAt >= start && createdAt <= end;
+  let first = true;
+  let owned: boolean | undefined;
   for (let index = 0; index < limit; index += 1) {
     const message = messages[index];
-    if (!started) {
-      if (message.type === "user" || message.type === "synthetic") {
-        started = true;
-        continue;
-      }
-      // Assistant/idle rows before the first input mean the page starts inside
-      // an already-running or truncated turn; do not attribute a later turn.
-      if (message.type === "assistant" || message.type === "idle") return { first: [], later: [] };
+    if (message.type === "idle") {
+      first = false;
+      owned = undefined;
       continue;
     }
-    if (!firstEnded && message.type === "idle") {
-      firstEnded = true;
+    if (startsGenerationTurn(message)) {
+      // A reused agent can keep working after the parent goes idle. Its next
+      // unrelated input must not inherit the previous task's attribution.
+      const at = message.time.created;
+      owned = (first && spawned) || (at >= start && at <= end);
+      first = false;
       continue;
     }
     const sample = sampleForMessage(message);
     if (!sample) continue;
-    if (firstEnded) later.push(sample);
-    else first.push(sample);
+    // A new child's first task belongs to this request even before its
+    // input loads. For older sessions only the known overlap is safe.
+    if (first && spawned) owned = true;
+    first = false;
+    if (owned === false) continue;
+    const included = owned ? sample : clipSample(sample, start, end);
+    if (included) samples.push(included);
   }
-  return { first, later };
+  if (live?.sample && !boundary && owned !== false && live.created >= start && isCurrentStep(messages, live)) {
+    const included = owned || (first && spawned) ? live.sample : clipSample(live.sample, start, end);
+    if (included) samples.push(included);
+  }
+  return samples;
 }
 
 function clipSample(
@@ -319,6 +365,7 @@ function clipSample(
   if (overlapEnd <= overlapStart) return undefined;
   const fraction = (overlapEnd - overlapStart) / (sample.end - sample.start);
   return {
+    ...sample,
     start: overlapStart,
     end: overlapEnd,
     tokens: sample.tokens * fraction
@@ -347,39 +394,39 @@ function unionDuration(samples: readonly GenerationSample[]): number {
 export function familyGenerationMetrics(input: {
   parentMessages: readonly SessionMessageInfo[];
   parentBoundary?: string;
+  parentLive?: LiveStep;
   children: ReadonlyArray<{
     messages: readonly SessionMessageInfo[];
     boundary?: string;
+    live?: LiveStep;
     /** Session creation time, used to keep background subagents spawned in the current turn. */
     createdAt?: number;
   }>;
   parentRunning?: boolean;
   now?: number;
 }): GenerationMetrics | undefined {
-  const parent = currentTurnSamples(input.parentMessages, input.parentBoundary);
+  const parent = currentTurnSamples(input.parentMessages, input.parentBoundary, input.parentLive);
   if (!parent) return undefined;
   const windowEnd = input.parentRunning ? input.now ?? Date.now() : parent.endMs;
-  let total = metricsForSamples(parent.samples)?.tokensPerSecond ?? 0;
+  const main = metricsForSamples(parent.samples);
+  let total = main?.tokensPerSecond ?? 0;
+  let estimated = main?.estimated;
   for (const child of input.children) {
-    const spawned = child.createdAt !== undefined &&
-      child.createdAt >= parent.startMs && child.createdAt <= windowEnd;
-    // A background task can finish after its parent. Only its original execution
-    // gets that exception; later work must overlap this request.
-    const { first, later } = spawned
-      ? childTurnSamples(child.messages, child.boundary)
-      : { first: [], later: completedSamples(child.messages, child.boundary) };
-    for (const sample of later) {
-      const clipped = clipSample(sample, parent.startMs, windowEnd);
-      if (clipped) first.push(clipped);
-    }
-    total += metricsForSamples(first)?.tokensPerSecond ?? 0;
+    const samples = childTurnSamples(
+      child.messages, child.boundary, child.createdAt, parent.startMs, windowEnd, child.live
+    );
+    const rate = metricsForSamples(samples);
+    total += rate?.tokensPerSecond ?? 0;
+    estimated ||= rate?.estimated;
   }
-  return total > 0 ? { tokensPerSecond: total } : undefined;
+  if (total <= 0) return undefined;
+  return estimated ? { tokensPerSecond: total, estimated } : { tokensPerSecond: total };
 }
 
 export function buildStatuslineSnapshot(input: {
   messages: readonly SessionMessageInfo[];
   generationReady?: boolean;
+  live?: LiveStep;
   models: readonly ModelInfo[] | undefined;
   sessions: readonly SessionInfo[];
   session?: SessionInfo;
@@ -402,7 +449,7 @@ export function buildStatuslineSnapshot(input: {
     contextLimit: usage?.limit,
     generation: input.generationReady === false
       ? undefined
-      : generationMetrics(input.messages, input.session?.revert?.messageID),
+      : generationMetrics(input.messages, input.session?.revert?.messageID, input.live),
     familyGeneration: input.familyGeneration,
     subagentCount: input.subagentCount,
     subagentDoneCount: input.subagentDoneCount,
@@ -415,14 +462,14 @@ export function buildStatuslineSnapshot(input: {
 }
 
 function formatTokensPerSecond(value: number): string {
-  if (value >= 100) return String(Math.round(value));
   if (value >= 10) return value.toFixed(1).replace(/\.0$/, "");
   return value.toFixed(2).replace(/0+$/, "").replace(/\.$/, "");
 }
 
-function generationMetricsText(metrics: GenerationMetrics | undefined): string | undefined {
+function generationMetricsText(label: string, metrics: GenerationMetrics | undefined): string | undefined {
   if (metrics?.tokensPerSecond === undefined) return undefined;
-  return `gen ${formatTokensPerSecond(metrics.tokensPerSecond)} tok/s`;
+  const rate = formatTokensPerSecond(metrics.tokensPerSecond);
+  return `${label} ${metrics.estimated ? "~" : ""}${rate}${metrics.partial ? "+" : ""} tok/s`;
 }
 
 function subagentStatusText(snapshot: StatuslineSnapshot): string | undefined {
@@ -506,11 +553,9 @@ function fieldText(field: StatuslineFieldID, snapshot: StatuslineSnapshot): stri
         ? undefined
         : `ctx ${formatTokenAmount(snapshot.contextUsed)}/${formatTokenAmount(snapshot.contextLimit)}`;
     case "generation_metrics":
-      return generationMetricsText(snapshot.generation);
-    case "family_generation": {
-      const speed = snapshot.familyGeneration?.tokensPerSecond;
-      return speed === undefined ? undefined : `all gen ${formatTokensPerSecond(speed)} tok/s`;
-    }
+      return generationMetricsText("gen", snapshot.generation);
+    case "family_generation":
+      return generationMetricsText("all gen", snapshot.familyGeneration);
     case "subagent_status":
       return subagentStatusText(snapshot);
     case "agent_status":
